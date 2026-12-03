@@ -32,4 +32,5 @@ class Settings:
     creative_words: int = int(os.getenv("MAX_CREATIVE_WORDS", "2000"))
     wiki_agent: str = os.getenv("WIKIMEDIA_USER_AGENT", "InkFlowStudio/0.1")
     max_repairs: int = min(3, max(0, int(os.getenv("MAX_RETRIES", "3"))))
+    review_workers: int = min(3, max(1, int(os.getenv("INKFLOW_REVIEW_WORKERS", "3"))))
     top_k: int = min(5, max(1, int(os.getenv("RAG_TOP_K", "3"))))

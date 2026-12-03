@@ -67,6 +67,8 @@ def creative_report(state: dict) -> str:
              _record("Categorías autorizadas", ", ".join(state["request"]["allowed_changes"])),
              _record("Instrucciones del autor", state["request"]["author_instructions"] or "Sin instrucciones adicionales."),
              "", "## Anexo de diferencias textuales"]
+    if limit := state.get("creative_prefix"):
+        lines.insert(3, _record("Alcance", f"Primeras {limit:,} palabras del original"))
     for item in state["diff"]:
         answer = justification.get(item["id"])
         lines.extend([f"### {item['id']} · {item['type']}",

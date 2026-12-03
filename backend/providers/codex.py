@@ -135,5 +135,5 @@ class CodexProvider:
         except ProviderError:
             raise
         except Exception as exc:
-            raise ProviderError("codex_runtime", f"Codex falló ({type(exc).__name__}). Ejecuta python -m scripts.check_codex.",
+            raise ProviderError("codex_runtime", f"Codex falló ({type(exc).__name__}). Ejecuta `python -m scripts.check_codex`",
                                 trace=trace) from exc

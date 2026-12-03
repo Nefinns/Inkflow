@@ -12,6 +12,23 @@ ToolText = Annotated[str, Field(max_length=70000)]
 STOP = {"que","los","las","del","una","unos","unas","para","con","por","como","este","esta","sus","más","pero","sin","son"}
 
 
+def split_at_words(rows: list[dict], limit: int) -> tuple[list[dict], list[dict], bool]:
+    """Divide el manuscrito sin perder caracteres ni cambiar las referencias del prefijo."""
+    for index, row in enumerate(rows):
+        words = list(WORD.finditer(row["text"]))
+        if len(words) <= limit:
+            limit -= len(words)
+            continue
+        if limit == 0:
+            return rows[:index], rows[index:], False
+        # Incluye la puntuación de la última palabra y conserva el espacio de unión.
+        boundary = words[limit].start()
+        prefix = row["text"][:boundary].rstrip()
+        return (rows[:index] + [{**row, "text": prefix}],
+                [{**row, "text": row["text"][len(prefix):]}] + rows[index + 1:], True)
+    return rows, [], False
+
+
 def calcular_estadisticas(texto: ToolText) -> dict[str, Any]:
     paragraphs = [s for s in texto.split("\n\n") if s.strip()]
     return {"palabras": len(WORD.findall(texto)), "parrafos": len(paragraphs),

@@ -1,4 +1,5 @@
 """Flujo editorial con checkpoints e interrupciones reales de LangGraph."""
+from concurrent.futures import ThreadPoolExecutor
 from time import monotonic
 from typing import TypedDict
 
@@ -12,7 +13,7 @@ from .providers.base import LLMProvider, ProviderError
 from .rag import RagIndex
 from .repository import Repository
 from .schemas import CreativeReport, CreativeText, EditorialResult, Plan, Verdict
-from .tools import calcular_estadisticas
+from .tools import calcular_estadisticas, split_at_words
 
 ROLES = ("coordinador", "editor", "narrativo", "editorial")
 ROLE_PROMPTS = {
@@ -58,6 +59,8 @@ class State(TypedDict, total=False):
     diff: list[dict]
     report: dict
     final_version_id: str | None
+    background_checks: bool
+    creative_prefix: int | None
 
 
 def state_error(code: str, message: str) -> dict:
@@ -82,6 +85,10 @@ def compile_graph(repository: Repository, provider: LLMProvider, rag: RagIndex, 
 
     def initialize(state: State):
         source = state["source"]
+        if state.get("background_checks"):
+            status = provider.status()
+            if not status["ready"]:
+                return state_error("codex_sesion", status.get("hint", "El proveedor no está disponible."))
         query = (f"Revisión editorial en español de {source['genre']}: gramática, estilo, canon, "
                  f"continuidad y preparación para publicación. Modalidad {state['request']['mode']}.")
         try:
@@ -90,6 +97,11 @@ def compile_graph(repository: Repository, provider: LLMProvider, rag: RagIndex, 
             return state_error("rag_no_disponible", f"Inicializa o reconstruye el índice RAG ({type(exc).__name__}).")
         return {"rag": evidence, "statistics": calcular_estadisticas(text_of(source["paragraphs"]))}
 
+    def scoped_rows(state: State) -> tuple[list[dict], list[dict], bool]:
+        rows = state["source"]["paragraphs"]
+        limit = state.get("creative_prefix")
+        return split_at_words(rows, limit) if limit is not None else (rows, [], False)
+
     def review(state: State):
         results = dict(state.get("results", {}))
         references = dict((ref["id"], ref) for ref in state.get("references", []))
@@ -97,31 +109,49 @@ def compile_graph(repository: Repository, provider: LLMProvider, rag: RagIndex, 
         repair = set(previous.get("roles_to_repair", []))
         roles = [role for role in ROLES if not state["cycle"] or not repair or role in repair or role not in results]
         source = state["source"]
-        context = {"project_id": source["project_id"], "paragraphs": source["paragraphs"],
+        rows, _, _ = scoped_rows(state)
+        context = {"project_id": source["project_id"], "paragraphs": rows,
                    "metadata": {k: source[k] for k in ("title", "author", "genre", "language", "description")},
                    "options": state["request"], "evidence_rag": state["rag"]}
+        def run_role(role, plan):
+            tools = ROLE_TOOLS[role].copy()
+            if role == "narrativo" and state["request"]["verify_real_world"]:
+                tools["wikimedia"] = ("buscar_referencias", "consultar_referencia")
+            return infer(state, role, "review", ROLE_PROMPTS[role],
+                         {**context, "plan": plan, "feedback": previous.get("feedback")},
+                         Plan if role == "coordinador" else EditorialResult, tools)
+
+        failures = {}
         try:
-            for role in roles:
-                tools = ROLE_TOOLS[role].copy()
-                if role == "narrativo" and state["request"]["verify_real_world"]:
-                    tools["wikimedia"] = ("buscar_referencias", "consultar_referencia")
-                result, found = infer(state, role, "review", ROLE_PROMPTS[role],
-                                      {**context, "plan": results.get("coordinador"),
-                                       "feedback": previous.get("feedback")},
-                                      Plan if role == "coordinador" else EditorialResult, tools)
-                results[role] = result
-                references.update((ref["id"], ref) for ref in found)
+            if "coordinador" in roles:
+                results["coordinador"], _ = run_role("coordinador", results.get("coordinador"))
+            specialists = [role for role in roles if role != "coordinador"]
+            plan = results.get("coordinador")
+            if specialists:
+                with ThreadPoolExecutor(max_workers=settings.review_workers) as pool:
+                    futures = {role: pool.submit(run_role, role, plan) for role in specialists}
+                    for role, future in futures.items():
+                        try:
+                            result, found = future.result()
+                        except ProviderError as exc:
+                            failures[role] = exc
+                            continue
+                        results[role] = result
+                        references.update((ref["id"], ref) for ref in found)
+            if failures:
+                raise next((error for error in failures.values() if not error.repairable),
+                           next(iter(failures.values())))
             verdict, _ = infer(state, "supervisor", "review",
                                "Valida pertinencia, evidencia, cambios exactos y contradicciones. "
                                "Indica qué roles corregir si el informe necesita reparación.",
                                {**context, "results": results, "external_evidence": list(references.values())}, Verdict)
         except ProviderError as exc:
             if exc.repairable:
-                verdict = {"approved": False, "feedback": str(exc), "roles_to_repair": []}
+                verdict = {"approved": False, "feedback": str(exc), "roles_to_repair": list(failures)}
             else:
                 return {**state_error(exc.code, str(exc)), "results": results, "references": list(references.values())}
 
-        paragraph_map = {p["id"]: p["text"] for p in source["paragraphs"]}
+        paragraph_map = {p["id"]: p["text"] for p in rows}
         available_ids = {r["id"] for r in state["rag"]} | references.keys()
         observations, canon, seen = [], [], set()
         for role in ROLES[1:]:
@@ -189,18 +219,20 @@ def compile_graph(repository: Repository, provider: LLMProvider, rag: RagIndex, 
         return {"status": "running", "phase": None}
 
     def creative(state: State):
-        source, request = state["source"], state["request"]
-        context = {"text": text_of(source["paragraphs"], markdown=True), "scope": request,
+        request = state["request"]
+        rows, remainder, joins_paragraph = scoped_rows(state)
+        context = {"text": text_of(rows, markdown=True), "scope": request,
                    "observations": state["observations"], "repair_feedback": state["supervisor"]["feedback"]}
         candidate, diff, report = [], [], {}
         try:
             rewrite, _ = infer(state, "editor", "rewrite",
-                               "Reescribe el manuscrito entero en Markdown. Devuelve el texto completo. "
+                               ("Reescribe únicamente el fragmento recibido. " if remainder else "Reescribe el manuscrito entero. ")
+                               + "Devuelve todo el texto reescrito en Markdown. "
                                "Solo están permitidas las categorías enumeradas en allowed_changes. "
                                "Si una restricción pide conservar algo, consérvalo. Respeta los títulos cuando el alcance lo permita.",
                                context, CreativeText)
             candidate = number_rows(text_rows(rewrite["text"], markdown=True))
-            diff = differences(source["paragraphs"], candidate)
+            diff = differences(rows, candidate)
             if not candidate or not diff:
                 raise ProviderError("sin_diferencias", "La candidata está vacía o no contiene diferencias.", repairable=True)
             if len(diff) > 240:
@@ -225,6 +257,11 @@ def compile_graph(repository: Repository, provider: LLMProvider, rag: RagIndex, 
             if not exc.repairable:
                 return state_error(exc.code, str(exc))
             verdict = {"approved": False, "feedback": str(exc), "roles_to_repair": ["editor"]}
+        if candidate and remainder:
+            if joins_paragraph:
+                candidate[-1]["text"] += remainder[0]["text"]
+                remainder = remainder[1:]
+            candidate = number_rows([{k: v for k, v in row.items() if k != "id"} for row in candidate + remainder])
         return {"candidate": candidate, "diff": diff, "report": report, "supervisor": verdict}
 
     def creative_route(state: State) -> str:

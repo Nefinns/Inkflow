@@ -8,6 +8,8 @@ from .config import Settings
 from .exporters import export
 from .schemas import AnalysisIn, ApprovalIn, ProjectIn, RewriteIn
 from .service import Conflict, Service, Unavailable
+from .tools import calcular_estadisticas
+from .documents import text_of
 
 
 def create_app(service: Service | None = None) -> FastAPI:
@@ -66,31 +68,47 @@ def create_app(service: Service | None = None) -> FastAPI:
 
     @api.get("/versions/{version_id}")
     def version(request: Request, version_id: str):
-        return svc(request).repo.version(version_id)
+        version = svc(request).repo.version(version_id)
+        return {**version, "word_count": calcular_estadisticas(text_of(version["paragraphs"]))["palabras"]}
 
     @api.get("/versions/{version_id}/analyses")
     def analyses(request: Request, version_id: str):
         return svc(request).repo.analyses(version_id)
 
     @api.post("/analyses", status_code=201)
-    def start(request: Request, analysis: AnalysisIn):
-        return svc(request).start(analysis)
+    def start(request: Request, response: Response, analysis: AnalysisIn, background: bool = False):
+        if background:
+            response.status_code = 202
+        result = svc(request).start(analysis, background=background)
+        if background:
+            response.headers["Location"] = f"/analyses/{result['analysis_id']}"
+        return result
+
+    @api.get("/analyses/active")
+    def active(request: Request):
+        return svc(request).active()
 
     @api.get("/analyses/{analysis_id}")
     def state(request: Request, analysis_id: str):
         return svc(request).analysis(analysis_id)
 
     @api.post("/analyses/{analysis_id}/approval")
-    def approve(request: Request, analysis_id: str, decision: ApprovalIn):
-        return svc(request).resume(analysis_id, decision)
+    def approve(request: Request, response: Response, analysis_id: str, decision: ApprovalIn, background: bool = False):
+        if background:
+            response.status_code = 202
+        return svc(request).resume(analysis_id, decision, background=background)
 
     @api.post("/analyses/{analysis_id}/rewrite")
-    def rewrite(request: Request, analysis_id: str, decision: RewriteIn):
-        return svc(request).resume(analysis_id, decision)
+    def rewrite(request: Request, response: Response, analysis_id: str, decision: RewriteIn, background: bool = False):
+        if background:
+            response.status_code = 202
+        return svc(request).resume(analysis_id, decision, background=background)
 
     @api.post("/analyses/{analysis_id}/recover")
-    def recover(request: Request, analysis_id: str):
-        return svc(request).recover(analysis_id)
+    def recover(request: Request, response: Response, analysis_id: str, background: bool = False):
+        if background:
+            response.status_code = 202
+        return svc(request).recover(analysis_id, background=background)
 
     @api.get("/analyses/{analysis_id}/metrics")
     def metrics(request: Request, analysis_id: str):

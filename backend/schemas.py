@@ -32,6 +32,7 @@ class AnalysisIn(Schema):
     source_version_id: str
     mode: Mode = "analisis"
     verify_real_world: bool = False
+    allow_creative_prefix: bool = False
     creative_level: Literal["ligera", "moderada", "profunda"] = "ligera"
     allowed_changes: list[Change] = Field(default_factory=list, max_length=8)
     author_instructions: str = Field(default="", max_length=3000)

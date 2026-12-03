@@ -1,6 +1,6 @@
 # Arquitectura de InkFlow Studio
 
-Streamlit consume FastAPI por HTTP. El servicio común valida documentos, compila LangGraph y monta el checkpointer separado de la base de dominio. El proveedor Codex ejecuta cada rol en un hilo efímero con herramientas por lista de permiso. El flujo no requiere una cuenta web adicional.
+Streamlit consume FastAPI por HTTP. El servicio común valida documentos, compila LangGraph y monta el checkpointer separado de la base de dominio. El proveedor Codex ejecuta cada rol en un hilo efímero con herramientas por lista de permiso. El coordinador genera el plan, hasta tres especialistas trabajan en paralelo y el supervisor valida los resultados reunidos. El entorno `INKFLOW_REVIEW_WORKERS` controla ese grado de concurrencia. El flujo no requiere una cuenta web adicional.
 
 ```mermaid
 flowchart TD
@@ -81,3 +81,9 @@ La base utiliza valores escalares para el dominio, filas puente para permisos y 
 Los PDF digitales pueden perder orden o saltos de línea durante la extracción. El DOCX exportado conserva texto y encabezados editables. Los bytes del original se guardan únicamente cuando el autor lo elige. Las rutas de configuración se resuelven desde la raíz. Streamlit escapa el texto del manuscrito que se muestra como HTML. Los checkpoints conservan borradores y deben permanecer en un directorio privado. Mantén los dos procesos enlazados a localhost.
 
 [LangGraph y checkpoints](https://docs.langchain.com/oss/python/langgraph/interrupts) · [SDK de Codex](https://github.com/openai/codex/tree/main/sdk/python) · [Modelo E5](https://huggingface.co/intfloat/multilingual-e5-small)
+
+## Ejecución en segundo plano
+
+La interfaz solicita `background=true` al iniciar, reanudar o recuperar una revisión. FastAPI responde con HTTP 202 y el identificador. Un trabajador procesa la cola por orden y los especialistas de cada revisión pueden trabajar en paralelo. La interfaz consulta el estado sin bloquear la navegación. Las llamadas a la API en modalidad síncrona siguen disponibles para los consumidores existentes.
+
+El checkpoint inicial se escribe antes de encolar cada análisis. El estado de la cola vive en el proceso de Uvicorn. Tras una interrupción del proceso, SQLite permite reanudar fases recuperables desde el historial. La aprobación de cada etapa conserva su validación de fase y hash.
