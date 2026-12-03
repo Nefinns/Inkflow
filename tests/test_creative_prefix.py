@@ -64,3 +64,48 @@ def test_creative_retry_reuses_rewrite_when_justification_is_incomplete(service,
     assert state["phase"] == "final"
     assert calls.count("CreativeText") == 1
     assert calls.count("CreativeReport") == 2
+
+
+def test_creative_selection_export_and_attributed_sources(service, source, provider, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from backend.main import create_app
+
+    manuscript = service.load(source["project_id"], "Relato", "es", "relato.md",
+                              b"Fue en 1890.\n\nOtro parrafo.\n\nHabian dos huellas.", False)
+    infer = provider.infer
+    ref = {"id": "WIKI-7", "title": "Acontecimiento", "url": "https://es.wikipedia.org/w/index.php?oldid=7",
+           "revision": 7, "extract": "El acontecimiento tuvo lugar en 1891.", "page_id": 7}
+
+    def reports(**kwargs):
+        result = infer(**kwargs)
+        if kwargs["role"] == "narrativo":
+            result.references.append(ref)
+            result.data["observations"].append({
+                "category": "factual", "paragraph_id": "P-0001", "description": "Año",
+                "explanation": "Fecha consultada.", "severity": "media", "original": "1890",
+                "replacement": "1891", "start": 7, "evidence_ids": ["WIKI-7"],
+            })
+        if kwargs["schema"].__name__ == "CreativeText":
+            result.data["text"] = kwargs["context"]["text"].replace("1890", "1891").replace("Habian", "Había")
+        return result
+
+    monkeypatch.setattr(provider, "infer", reports)
+    state = service.start(AnalysisIn(source_version_id=manuscript["id"], mode="creativa",
+                                    verify_real_world=True, allowed_changes=["lenguaje"]))
+    endpoint = "/analyses/" + state["analysis_id"]
+    with TestClient(create_app(service)) as api:
+        ready = api.post(endpoint + "/rewrite", json={"approve": True, "approval_hash": state["approval_hash"]}).json()
+        assert ready["phase"] == "final"
+        assert ready["creative_sources"] == {"D-001": ["WIKI-7"]}
+        approval = {"phase": "final", "approve": True, "approval_hash": ready["approval_hash"],
+                    "creative_diff_ids": ["D-001"]}
+        draft = api.post(endpoint + "/creative-draft", json=approval)
+        assert draft.status_code == 200
+        assert api.post(endpoint + "/approval", json={**approval, "creative_diff_ids": ["D-999"]}).status_code == 422
+        final = api.post(endpoint + "/approval", json=approval).json()
+        assert final["status"] == "completed"
+        assert [row["text"] for row in final["candidate"]] == ["Fue en 1891.", "Otro parrafo.", "Habian dos huellas."]
+        report = api.get(endpoint + "/export", params={"type": "informe", "format": "md"})
+        assert "WIKI-7 · Acontecimiento · https://es.wikipedia.org/" in report.text
+        assert "D-002" not in report.text

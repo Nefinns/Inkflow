@@ -30,6 +30,7 @@ class Paragraph(Schema):
 
 class AnalysisIn(Schema):
     source_version_id: str
+    model: str | None = Field(default=None, min_length=1, max_length=128)
     mode: Mode = "analisis"
     verify_real_world: bool = False
     allow_creative_prefix: bool = False
@@ -40,8 +41,17 @@ class AnalysisIn(Schema):
 
 class Decision(Schema):
     proposal_id: str
-    action: Literal["aprobar", "rechazar", "editar"]
+    action: Literal["aprobar", "rechazar", "editar", "catalogo", "revisada"]
     replacement: str | None = Field(default=None, max_length=3000)
+    position: int | None = Field(default=None, ge=0)
+    anchor: str | None = Field(default=None, min_length=1, max_length=5000)
+
+
+class ManualProposalIn(Schema):
+    approval_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    paragraph_id: Short
+    original: str = Field(min_length=1, max_length=5000)
+    replacement: str = Field(max_length=3000)
     position: int | None = Field(default=None, ge=0)
 
 
@@ -51,6 +61,12 @@ class ApprovalIn(Schema):
     approval_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
     decisions: list[Decision] = Field(default_factory=list, max_length=200)
     canon_ids: list[str] = Field(default_factory=list, max_length=100)
+    creative_diff_ids: list[str] | None = Field(default=None, max_length=240)
+
+
+class CanonApprovalIn(Schema):
+    candidates_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    canon_ids: list[str] = Field(min_length=1, max_length=100)
 
 
 class RewriteIn(Schema):

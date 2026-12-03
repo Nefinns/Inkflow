@@ -8,10 +8,12 @@ from reportlab.lib import colors
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
 
-from .documents import text_of
+from .usage import usage_summary
+from .documents import reflow_pdf_rows, text_of
 
 FORMATS = {"reporte": {"pdf", "md", "txt"}, "manuscrito": {"docx", "md", "txt"},
            "borrador-creativo": {"docx", "md", "txt"},
+           "borrador-controlado": {"docx", "md", "txt"},
            "informe": {"pdf", "md", "txt"}, "evidencia": {"json", "md"}}
 CONTENT_TYPES = {"pdf": "application/pdf", "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                  "md": "text/markdown; charset=utf-8", "txt": "text/plain; charset=utf-8", "json": "application/json"}
@@ -27,6 +29,8 @@ def editorial(state: dict) -> str:
              _record("Análisis", state["analysis_id"]), _record("Estado", state["status"])]
     if state.get("status_message"):
         lines.append(state["status_message"])
+    if state.get("review_notice"):
+        lines.extend(["", "## Aviso de supervisión", state["review_notice"]])
     lines.extend(["", "## Estadísticas"])
     lines.extend(_record(key.replace("_", " ").capitalize(), value)
                  for key, value in state.get("statistics", {}).items() if key != "longitudes_parrafos")
@@ -48,7 +52,7 @@ def editorial(state: dict) -> str:
             lines.append(_record("Decisión", decisions[row["id"]]))
         lines.append("")
     lines.extend(["## Canon propuesto"])
-    for item in state.get("canon_candidates", []):
+    for item in state.get("bible_candidates", state.get("canon_candidates", [])):
         fact = item["fact"]
         lines.append(f"{item['id']} · {fact['name']} · {fact['attribute']} = {fact['value']} ({fact['paragraph_id']})")
     lines.extend(["", "## Fuentes y evidencia"])
@@ -70,6 +74,8 @@ def creative_report(state: dict) -> str:
              "", "## Anexo de diferencias textuales"]
     if limit := state.get("creative_prefix"):
         lines.insert(3, _record("Alcance", f"Primeras {limit:,} palabras del original"))
+    refs = {ref["id"]: ref for ref in state.get("references", [])}
+    linked = state.get("creative_sources", {})
     for item in state["diff"]:
         answer = justification.get(item["id"])
         lines.extend([f"### {item['id']} · {item['type']}",
@@ -80,12 +86,20 @@ def creative_report(state: dict) -> str:
                       _record("JUSTIFICACIÓN", answer["reason"] if answer else "Sin justificación"),
                       _record("Categoría", answer["category"] if answer else "N/D"),
                       _record("Impacto", answer["impact"] if answer else "N/D"), ""])
+        for identifier in linked.get(item["id"], []):
+            ref = refs[identifier]
+            lines.append(f"{identifier} · {ref['title']} · {ref['url']}")
+    if refs:
+        lines.extend(["", "## Fuentes consultadas durante el análisis"])
+        lines.extend(f"{ref['id']} · {ref['title']} · {ref['url']}" for ref in refs.values())
     return "\n".join(lines)
 
 
 def evidence(state: dict, runs: list[dict]) -> dict:
     return {"analysis_id": state["analysis_id"], "mode": state["request"]["mode"], "status": state["status"],
             "cycles": state["cycle"], "role_runs": runs,
+            "selected_model": state["request"].get("model"), "resolved_model": state.get("resolved_model"),
+            "tokens": usage_summary(runs),
             "rag": [{k: v for k, v in item.items() if k != "excerpt"} for item in state.get("rag", [])],
             "wikimedia": [{k: v for k, v in item.items() if k != "extract"} for item in state.get("references", [])],
             "final_version_id": state.get("final_version_id"),
@@ -120,8 +134,14 @@ def pdf(markdown: str) -> bytes:
 
 def word(rows: list[dict]) -> bytes:
     document = Document()
-    for item in rows:
-        if item["heading"]:
+    normalized = []
+    for row in rows:
+        lines = row["text"].splitlines()
+        if not row["heading"] and len(lines) >= 6 and all(len(line.split()) == 1 for line in lines):
+            row = {**row, "text": " ".join(line.strip() for line in lines)}
+        normalized.append(row)
+    for item in reflow_pdf_rows(normalized):
+        if item.get("heading"):
             document.add_heading(item["text"], level=item["heading"])
         else:
             document.add_paragraph(item["text"])
@@ -142,7 +162,12 @@ def export(state: dict, kind: str, fmt: str, runs: list[dict]) -> tuple[bytes, s
         state.get("phase") == "final" and state.get("candidate") and state.get("supervisor", {}).get("approved")
     ):
         raise PermissionError("El borrador estará disponible cuando termine la supervisión creativa.")
-    if kind in {"manuscrito", "borrador-creativo"}:
+    if kind == "borrador-controlado" and not (
+        state["request"]["mode"] == "controlada" and state.get("candidate")
+        and state.get("phase") in {"decisiones", "final"}
+    ):
+        raise PermissionError("Prepara una selección de correcciones para descargar el borrador.")
+    if kind in {"manuscrito", "borrador-creativo", "borrador-controlado"}:
         content = word(state["candidate"]) if fmt == "docx" else text_of(state["candidate"], markdown=fmt == "md").encode()
     elif kind == "evidencia":
         technical = json.dumps(evidence(state, runs), ensure_ascii=False, indent=2)

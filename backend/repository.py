@@ -46,6 +46,22 @@ class Repository:
             db.executescript((HERE / "schema.sql").read_text(encoding="utf-8"))
             db.executescript((HERE / "seed.sql").read_text(encoding="utf-8"))
 
+        # Las ejecuciones antiguas guardaban los tokens de la última respuesta de cada hilo.
+        with self.connect(write=True) as db:
+            if "total_tokens" not in {row["name"] for row in db.execute("PRAGMA table_info(agent_run)")}:
+                db.execute("ALTER TABLE agent_run ADD COLUMN total_tokens INTEGER")
+
+    def save_review_report(self, analysis_id, cycle, role, report, references):
+        with self.connect(write=True) as db:
+            db.execute("INSERT OR REPLACE INTO review_report VALUES (?,?,?,?,?)",
+                       (analysis_id, cycle, role, json_text(report), json_text(references)))
+
+    def review_reports(self, analysis_id, cycle):
+        with self.connect() as db:
+            return {row["role"]: (json.loads(row["report"]), json.loads(row["refs"]))
+                    for row in db.execute("SELECT role,report,refs FROM review_report WHERE analysis_id=? AND cycle=?",
+                                          (analysis_id, cycle))}
+
     def projects(self) -> list[dict]:
         with self.connect() as db:
             return [dict(row) for row in db.execute("SELECT * FROM project ORDER BY created_at DESC, id")]
@@ -90,6 +106,10 @@ class Repository:
         with self.connect() as db:
             return [dict(r) for r in db.execute("SELECT * FROM manuscript WHERE project_id=? ORDER BY title,id", (project_id,))]
 
+    def manuscript_title(self, manuscript_id: str) -> str:
+        with self.connect() as db:
+            return db.execute("SELECT title FROM manuscript WHERE id=?", (manuscript_id,)).fetchone()["title"]
+
     def versions(self, manuscript_id: str) -> list[dict]:
         with self.connect() as db:
             return [dict(r) for r in db.execute(
@@ -121,7 +141,9 @@ class Repository:
     def analyses(self, version_id: str) -> list[dict]:
         with self.connect() as db:
             return [dict(r) for r in db.execute(
-                "SELECT * FROM analysis WHERE source_version_id=? ORDER BY created_at DESC,id", (version_id,)
+                """SELECT a.* FROM analysis a WHERE a.source_version_id=? AND NOT EXISTS
+                   (SELECT 1 FROM canon_review c WHERE c.analysis_id=a.id)
+                   ORDER BY a.created_at DESC,a.rowid DESC""", (version_id,)
             )]
 
     def decision(self, analysis_id: str, phase: str, approval_hash: str, approved: bool,
@@ -138,7 +160,11 @@ class Repository:
         db.execute("INSERT INTO approval(id,analysis_id,phase,result_hash,approved) VALUES (?,?,?,?,?)",
                    (approval_id, analysis_id, phase, approval_hash, int(approved)))
         db.executemany("INSERT INTO correction_decision(analysis_id,proposal_id,action,replacement,position) VALUES (?,?,?,?,?)",
-                       [(analysis_id, d["proposal_id"], d["action"], d["replacement"], d.get("position")) for d in decisions or []])
+                       [(analysis_id, d["proposal_id"], d["action"], d["replacement"], d.get("position")) for d in decisions or []
+                        if d["action"] not in {"catalogo", "revisada"}])
+        db.executemany("INSERT INTO editorial_decision(analysis_id,proposal_id,action,original,replacement) VALUES (?,?,?,?,?)",
+                       [(analysis_id, d["proposal_id"], d["action"], d.get("anchor"), d.get("replacement"))
+                        for d in decisions or [] if d["action"] in {"catalogo", "revisada"}])
         return approval_id
 
     def _publish_version(self, db: sqlite3.Connection, analysis: dict, source: dict, candidate: list[dict]) -> str:
@@ -157,6 +183,16 @@ class Repository:
         self._insert_paragraphs(db, version_id, candidate)
         return version_id
 
+    @staticmethod
+    def _apply_catalog_title(db, analysis_id, manuscript_id):
+        for item in db.execute("SELECT original,replacement FROM editorial_decision WHERE analysis_id=? "
+                               "AND action='catalogo' AND applied=0", (analysis_id,)).fetchall():
+            changed = db.execute("UPDATE manuscript SET title=? WHERE id=? AND title IN (?,?)",
+                                 (item["replacement"], manuscript_id, item["original"], item["replacement"]))
+            if not changed.rowcount:
+                raise ValueError("El título de catálogo cambió desde esta revisión.")
+        db.execute("UPDATE editorial_decision SET applied=1 WHERE analysis_id=? AND action='catalogo'", (analysis_id,))
+
     def commit_final(self, state: dict) -> tuple[str | None, str | None]:
         analysis_id, source = state["analysis_id"], state["source"]
         candidate, canon = state.get("candidate"), state.get("selected_canon", [])
@@ -170,8 +206,23 @@ class Repository:
                     (approval_id, source["project_id"], stable_hash(canon), stable_hash(candidate) if changed else None),
                 )
                 return None, approval_id
+            self._apply_catalog_title(db, analysis_id, source["manuscript_id"])
             analysis = {"id": analysis_id, "mode": state["request"]["mode"]}
             return self._publish_version(db, analysis, source, candidate) if changed else None, None
+
+    def authorize_canon_review(self, origin: dict, facts: list[dict]) -> str:
+        source = origin["source"]
+        facts_hash = stable_hash(facts)
+        authorization_hash = stable_hash([origin["analysis_id"], source["content_hash"], facts_hash])
+        derived = authorization_hash[:32]
+        with self.connect(write=True) as db:
+            db.execute("INSERT OR IGNORE INTO analysis(id,source_version_id,mode) VALUES (?,?,'analisis')",
+                       (derived, source["id"]))
+            db.execute("INSERT OR IGNORE INTO canon_review(analysis_id) VALUES (?)", (derived,))
+            approval_id = self.decision(derived, "final", authorization_hash, True, db=db)
+            db.execute("INSERT OR IGNORE INTO canon_authorization(approval_id,project_id,facts_hash) VALUES (?,?,?)",
+                       (approval_id, source["project_id"], facts_hash))
+        return approval_id
 
     def canon(self, project_id: str, query: str = "", *, search: str = "", kind: str | None = None) -> dict:
         terms = search.casefold().split()
@@ -206,6 +257,7 @@ class Repository:
             if row["applied"]:
                 version = db.execute("SELECT id FROM version WHERE analysis_id=?", (row["analysis_id"],)).fetchone()
                 return {"status": "ya_aplicado", "facts": len(facts), "version_id": version["id"] if version else None}
+            self._apply_catalog_title(db, row["analysis_id"], row["manuscript_id"])
             for fact in facts:
                 db.execute("INSERT OR IGNORE INTO canon_element(project_id,kind,name) VALUES (?,?,?)",
                            (project_id, fact["kind"], fact["name"]))
@@ -227,11 +279,11 @@ class Repository:
         with self.connect(write=True) as db:
             run_id = db.execute(
                 """INSERT INTO agent_run(analysis_id,role,phase,cycle,model,thread_id,latency_ms,
-                                         input_tokens,output_tokens,reasoning_tokens,cached_tokens,status,error_code)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                                         input_tokens,output_tokens,reasoning_tokens,cached_tokens,status,error_code,total_tokens)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (analysis_id, role, phase, cycle, entry.get("model"), entry.get("thread_id"), entry["latency_ms"],
                  entry.get("input_tokens"), entry.get("output_tokens"), entry.get("reasoning_tokens"),
-                 entry.get("cached_tokens"), entry["status"], entry.get("error_code"))
+                 entry.get("cached_tokens"), entry["status"], entry.get("error_code"), entry.get("total_tokens"))
             ).lastrowid
             db.executemany("INSERT INTO tool_call(run_id,server,tool,status,detail_json) VALUES (?,?,?,?,?)",
                            [(run_id, t["server"], t["tool"], t["status"], json_text(t["detail"]))

@@ -45,7 +45,7 @@ flowchart TD
     G -->|"Rechazado"| I["Cerrar con reporte"]
 ```
 
-El servicio registra la aprobación y los hashes autorizados en SQLite. El MCP publica la versión y los hechos en una misma transacción idempotente. Si falla, LangGraph conserva el nodo pendiente para recuperarlo sin duplicar versión ni permisos. El reporte preliminar sigue siendo descargable. Las descargas de manuscrito e informe creativo requieren una ejecución completada y una versión nueva.
+El servicio registra la aprobación y los hashes autorizados en SQLite. El MCP publica la versión y los hechos en una misma transacción idempotente. Si falla, LangGraph conserva el nodo pendiente para recuperarlo sin duplicar versión ni permisos. El reporte preliminar y los borradores pueden descargarse durante la revisión. El manuscrito aprobado y el informe creativo definitivo requieren una ejecución completada y una versión nueva. La Biblia también permite una aprobación explícita e idempotente de hechos desde el historial, con su propia autorización vinculada al análisis de origen.
 
 Los parches usan offsets de caracteres Unicode y una coincidencia literal inequívoca. Los solapamientos se rechazan antes de ejecutar el nodo. La versión creativa usa un diff determinista por líneas. El sistema detecta grupos omitidos, duplicados y categorías declaradas fuera de permiso. El supervisor evalúa el significado de los cambios. El autor revisa tanto la original como la candidata y aprueba su hash junto con el informe.
 
@@ -86,4 +86,4 @@ Los PDF digitales pueden perder orden o saltos de línea durante la extracción.
 
 La interfaz solicita `background=true` al iniciar, reanudar o recuperar una revisión. FastAPI responde con HTTP 202 y el identificador. Un trabajador procesa la cola por orden y los especialistas de cada revisión pueden trabajar en paralelo. La interfaz consulta el estado sin bloquear la navegación. Las llamadas a la API en modalidad síncrona siguen disponibles para los consumidores existentes.
 
-El checkpoint inicial se escribe antes de encolar cada análisis. El estado de la cola vive en el proceso de Uvicorn. Tras una interrupción del proceso, SQLite permite reanudar fases recuperables desde el historial. La aprobación de cada etapa conserva su validación de fase y hash.
+El checkpoint inicial se escribe antes de encolar cada análisis. Cada rol guarda su informe y sus referencias en review_report, con una clave por ejecución, ciclo y rol. El grafo reúne los informes en un checkpoint antes de llamar al supervisor. Una recuperación dentro de la etapa de revisión recupera de SQLite los roles ya terminados. El estado de la cola vive en el proceso de Uvicorn. Tras una interrupción del proceso, SQLite permite reanudar fases recuperables desde el historial. La aprobación de cada etapa conserva su validación de fase y hash.

@@ -6,7 +6,8 @@ from fastapi.responses import JSONResponse
 
 from .config import Settings
 from .exporters import export
-from .schemas import AnalysisIn, ApprovalIn, ProjectIn, RewriteIn
+from .schemas import AnalysisIn, ApprovalIn, CanonApprovalIn, ManualProposalIn, ProjectIn, RewriteIn
+from .usage import usage_summary
 from .service import Conflict, Service, Unavailable
 from .tools import calcular_estadisticas
 from .documents import text_of
@@ -37,6 +38,10 @@ def create_app(service: Service | None = None) -> FastAPI:
     @api.get("/health")
     def health(request: Request, diagnose: bool = False):
         return svc(request).status(diagnose)
+
+    @api.get("/codex/quota")
+    def quota(request: Request):
+        return svc(request).provider.quota()
 
     @api.get("/projects")
     def projects(request: Request):
@@ -104,6 +109,10 @@ def create_app(service: Service | None = None) -> FastAPI:
             response.status_code = 202
         return svc(request).resume(analysis_id, decision, background=background)
 
+    @api.post("/analyses/{analysis_id}/manual-proposals")
+    def manual_proposal(request: Request, analysis_id: str, proposal: ManualProposalIn):
+        return svc(request).add_manual_proposal(analysis_id, proposal)
+
     @api.post("/analyses/{analysis_id}/manual")
     def open_manual(request: Request, analysis_id: str):
         return svc(request).open_manual_review(analysis_id)
@@ -115,9 +124,10 @@ def create_app(service: Service | None = None) -> FastAPI:
         return svc(request).recover(analysis_id, background=background)
 
     @api.get("/analyses/{analysis_id}/metrics")
-    def metrics(request: Request, analysis_id: str):
+    def metrics(request: Request, analysis_id: str, summary: bool = False):
         svc(request).analysis(analysis_id)
-        return svc(request).repo.metrics(analysis_id)
+        runs = svc(request).repo.metrics(analysis_id)
+        return {"usage": usage_summary(runs), "runs": runs} if summary else runs
 
     @api.get("/analyses/{analysis_id}/export")
     def download(request: Request, analysis_id: str, type: str, format: str):
@@ -125,6 +135,26 @@ def create_app(service: Service | None = None) -> FastAPI:
         state = s.analysis(analysis_id)
         runs = s.repo.metrics(analysis_id) if type == "evidencia" else []
         content, filename, mimetype = export(state, type, format, runs)
+        return Response(content, media_type=mimetype, headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+    @api.post("/analyses/{analysis_id}/continue")
+    def continue_review(request: Request, analysis_id: str):
+        return svc(request).continue_review(analysis_id)
+
+    @api.post("/analyses/{analysis_id}/canon")
+    def approve_canon(request: Request, analysis_id: str, approval: CanonApprovalIn):
+        return svc(request).approve_canon(analysis_id, approval)
+
+    @api.post("/analyses/{analysis_id}/draft")
+    def download_draft(request: Request, analysis_id: str, selection: ApprovalIn, format: str = "docx"):
+        state = svc(request).draft_control(analysis_id, selection)
+        content, filename, mimetype = export(state, "borrador-controlado", format, [])
+        return Response(content, media_type=mimetype, headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+    @api.post("/analyses/{analysis_id}/creative-draft")
+    def download_creative_draft(request: Request, analysis_id: str, selection: ApprovalIn):
+        state = svc(request).draft_creative(analysis_id, selection)
+        content, filename, mimetype = export(state, "borrador-creativo", "docx", [])
         return Response(content, media_type=mimetype, headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
     @api.get("/projects/{project_id}/canon")

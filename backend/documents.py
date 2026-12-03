@@ -62,6 +62,8 @@ def reflow_pdf_rows(rows: list[dict]) -> list[dict]:
         fragments.clear()
 
     for row in rows:
+        if fragments and row.get("page") != fragments[-1].get("page"):
+            flush()
         if not row.get("heading") and len(row["text"].split()) == 1:
             fragments.append(row)
         else:

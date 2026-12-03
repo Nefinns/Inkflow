@@ -29,7 +29,7 @@ class TestProvider:
     def status(self):
         return {"ready": True}
 
-    def infer(self, *, role, instructions, context, schema, project_id, tools):
+    def infer(self, *, role, instructions, context, schema, project_id, tools, model=None):
         self.calls.append((role, schema.__name__))
         if schema.__name__ == "Plan":
             data = {"summary": "Plan de la prueba", "priorities": ["Concordancia"]}
@@ -59,7 +59,7 @@ class TestProvider:
 
 @pytest.fixture
 def settings(tmp_path):
-    return replace(Settings(), database=tmp_path / "test.db", checkpoints=tmp_path / "checkpoints.db")
+    return replace(Settings(), model=None, database=tmp_path / "test.db", checkpoints=tmp_path / "checkpoints.db")
 
 
 @pytest.fixture

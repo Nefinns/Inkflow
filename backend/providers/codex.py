@@ -35,6 +35,14 @@ def metadata(codex: Codex) -> dict:
             "quota": None}
 
 
+def token_metrics(usage) -> dict:
+    # Cada inferencia abre un hilo efímero independiente. El acumulado incluye sus llamadas a herramientas.
+    total = (as_data(usage) or {}).get("total") or {}
+    return {"input_tokens": total.get("input_tokens"), "output_tokens": total.get("output_tokens"),
+            "cached_tokens": total.get("cached_input_tokens"), "reasoning_tokens": total.get("reasoning_output_tokens"),
+            "total_tokens": total.get("total_tokens")}
+
+
 def trace_tools(items: list, allowed: dict[str, tuple[str, ...]]) -> tuple[list[dict], list[dict]]:
     calls, references = [], []
     for item in items:
@@ -166,13 +174,19 @@ class CodexProvider:
         except ProviderError as error:
             return {"ready": False, "provider": "codex", "error_type": error.code, "hint": str(error)}
 
-    def infer(self, *, role, instructions, context, schema, project_id, tools) -> Inference:
+    def quota(self) -> dict:
+        try:
+            return self._worker({"operation": "quota"}, self.settings.codex_status_timeout)
+        except ProviderError as exc:
+            return {"windows": [], "hint": str(exc)}
+
+    def infer(self, *, role, instructions, context, schema, project_id, tools, model=None) -> Inference:
         session = self._read_session()
         if not session["ready"]:
             raise ProviderError("codex_sesion", session["hint"])
-        selected_model = self.settings.model or session["default_model"]
-        if self.settings.model and self.settings.model not in session["models"]:
-            raise ProviderError("codex_modelo", "CODEX_MODEL no coincide con los modelos de la cuenta.")
+        selected_model = model or self.settings.model or session["default_model"]
+        if selected_model and selected_model not in session["models"]:
+            raise ProviderError("codex_modelo", f"El modelo {selected_model} no está disponible en esta cuenta.")
         try:
             result = self._worker({"operation": "infer", "role": role, "instructions": instructions,
                                    "context": context, "schema": schema.__name__, "project_id": project_id,
@@ -190,12 +204,14 @@ class CodexProvider:
         trace: dict = {}
         stage = "arranque"
         try:
+            context = dict(context)
+            editorial_rows = context.pop("_editorial_rows", context.get("paragraphs"))
             config = {"model_reasoning_effort": effort, "web_search": "disabled"}
             for server, enabled in tools.items():
                 env = tool_env[server]
-                if server == "editorial" and context.get("paragraphs"):
+                if server == "editorial" and editorial_rows:
                     source_file = Path(workspace) / "editorial-source.json"
-                    source_file.write_text(json.dumps(context["paragraphs"], ensure_ascii=False), encoding="utf-8")
+                    source_file.write_text(json.dumps(editorial_rows, ensure_ascii=False), encoding="utf-8")
                     env = {**env, "INKFLOW_EDITORIAL_SOURCE": str(source_file)}
                 bootstrap = (
                     f"import runpy,sys;sys.path.insert(0,{str(ROOT)!r});"
@@ -227,22 +243,19 @@ class CodexProvider:
                 trace.update(model=selected_model, thread_id=thread.id)
                 stage = "inferencia"
                 report_stage(stage)
-                result = thread.run(json.dumps(context, ensure_ascii=False), output_schema=schema.model_json_schema(),
+                result = thread.run(json.dumps(context, ensure_ascii=False, separators=(",", ":")), output_schema=schema.model_json_schema(),
                                     effort=ReasoningEffort(effort))
                 stage = "validación de respuesta"
                 report_stage(stage)
-                usage = as_data(result.usage) or {}
-                last = usage.get("last") or {}
                 calls, references = trace_tools(result.items, tools)
-                trace.update(input_tokens=last.get("input_tokens"), output_tokens=last.get("output_tokens"),
-                             cached_tokens=last.get("cached_input_tokens"), reasoning_tokens=last.get("reasoning_output_tokens"),
-                             tools=calls)
+                trace.update(token_metrics(result.usage), tools=calls)
                 if result.error or not result.final_response:
                     error = str(result.error).lower()
                     if "rate" in error or "usage limit" in error:
                         raise ProviderError("codex_cuota", "Codex indicó un límite de uso. Consulta tu cuota y vuelve a intentar.", trace=trace)
                     raise ProviderError("codex_turno", "Codex no devolvió una respuesta completa.", trace=trace)
-            expected = {(server, tool) for server, names in tools.items() if server != "wikimedia" for tool in names}
+            expected = {(server, tool) for server, names in tools.items() if server != "wikimedia" for tool in names
+                        if (server, tool) != ("editorial", "comparar_atributos")}
             observed = {(call["server"], call["tool"]) for call in calls if call["status"] == "completed"}
             missing = sorted(tool for server, tool in expected - observed)
             if missing:

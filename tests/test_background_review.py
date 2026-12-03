@@ -49,7 +49,11 @@ def test_review_runs_while_api_serves_other_views(service, source, provider, mon
             assert api.get(f"/analyses/{other_id}").json()["status"] == "queued"
             assert api.get("/projects").status_code == 200
             assert api.get(f"/projects/{source['project_id']}/canon").status_code == 200
-            assert len(api.get("/analyses/active").json()) == 2
+            active = {entry["analysis_id"]: entry for entry in api.get("/analyses/active").json()}
+            assert active[analysis_id]["agents"] == [
+                {"role": "coordinador", "phase": "review", "cycle": 0, "status": "running", "latency_ms": None}
+            ]
+            assert not active[other_id]["agents"]
             assert not api.get(f"/analyses/{analysis_id}").json()["recoverable"]
         finally:
             release.set()

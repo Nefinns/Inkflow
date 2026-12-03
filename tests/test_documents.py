@@ -118,3 +118,34 @@ def test_author_selects_occurrence_when_model_offset_is_missing():
         {"proposal_id": "a", "action": "aprobar", "replacement": None, "position": 4}
     ])
     assert edited[0]["text"] == "luz llama"
+
+
+def test_controlled_anchor_handles_typographic_and_manual_matches():
+    rows = [{"id": "p", "text": "Dijo «hola» y   adiós. Dijo «hola».", "heading": 0, "page": None}]
+    first = {"id": "a", "paragraph_id": "p", "original": '"hola" y adiós',
+             "replacement": "buenas tardes", "start": None}
+    second = {"id": "b", "paragraph_id": "p", "original": "expresión citada incorrectamente",
+              "replacement": "saludó.", "start": None}
+    assert locate(first, {"p": rows[0]["text"]}) == (5, 21)
+    chosen = [
+        {"proposal_id": "a", "action": "aprobar", "position": 5},
+        {"proposal_id": "b", "action": "editar", "anchor": 'Dijo «hola».', "replacement": "Saludó."},
+    ]
+    result = prepare_patches(rows, [first, second], chosen)
+    assert result[0]["text"] == "Dijo buenas tardes. Saludó."
+    assert rows[0]["text"] == "Dijo «hola» y   adiós. Dijo «hola»."
+
+
+def test_docx_reflows_vertical_fragments_and_preserves_heading():
+    from backend.documents import number_rows
+
+    words = "Vio un faro al otro lado del muelle."
+    rows = number_rows([{"text": "Título", "heading": 1},
+                        {"text": "\n".join(words.split())},
+                        *[{"text": token} for token in "Otra noche el faro ya no encendió.".split()]])
+    exported = Document(BytesIO(word(rows)))
+    assert [paragraph.text for paragraph in exported.paragraphs] == [
+        "Título", words, "Otra noche el faro ya no encendió.",
+    ]
+    assert exported.paragraphs[0].style.name == "Heading 1"
+    assert "\n" in rows[1]["text"]

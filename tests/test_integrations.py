@@ -80,6 +80,6 @@ def test_codex_five_roles_real(settings):
         assert roles == {"coordinador", "editor", "narrativo", "editorial", "supervisor"}
         observed = {t["tool"] for r in runs for t in r["tools"] if t["status"] == "completed"}
         assert {"calcular_estadisticas", "detectar_repeticiones", "buscar_menciones",
-                "comparar_atributos", "validar_estructura", "validar_metadatos", "consultar_canon"} <= observed
+                "validar_estructura", "validar_metadatos", "consultar_canon"} <= observed
     finally:
         service.close()

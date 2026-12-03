@@ -36,6 +36,14 @@ CREATE TABLE IF NOT EXISTS analysis (
   mode TEXT NOT NULL CHECK(mode IN ('analisis','controlada','creativa')),
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS review_report (
+ analysis_id TEXT NOT NULL REFERENCES analysis(id) ON DELETE CASCADE,
+ cycle INTEGER NOT NULL,
+ role TEXT NOT NULL,
+ report TEXT NOT NULL,
+ refs TEXT NOT NULL,
+ PRIMARY KEY (analysis_id,cycle,role)
+);
 CREATE TABLE IF NOT EXISTS permission (
   analysis_id TEXT REFERENCES analysis(id), category TEXT NOT NULL,
   PRIMARY KEY(analysis_id,category)
@@ -44,6 +52,12 @@ CREATE TABLE IF NOT EXISTS correction_decision (
   analysis_id TEXT REFERENCES analysis(id), proposal_id TEXT NOT NULL,
   action TEXT NOT NULL CHECK(action IN ('aprobar','rechazar','editar')),
   replacement TEXT, position INTEGER CHECK(position>=0), decided_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY(analysis_id,proposal_id)
+);
+CREATE TABLE IF NOT EXISTS editorial_decision (
+  analysis_id TEXT NOT NULL REFERENCES analysis(id), proposal_id TEXT NOT NULL,
+  action TEXT NOT NULL CHECK(action IN ('catalogo','revisada')),
+  original TEXT, replacement TEXT, applied INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(analysis_id,proposal_id)
 );
 CREATE TABLE IF NOT EXISTS approval (
@@ -58,6 +72,9 @@ CREATE TABLE IF NOT EXISTS canon_authorization (
   project_id TEXT NOT NULL REFERENCES project(id),
   facts_hash TEXT NOT NULL CHECK(length(facts_hash)=64),
   candidate_hash TEXT CHECK(candidate_hash IS NULL OR length(candidate_hash)=64), applied INTEGER NOT NULL DEFAULT 0 CHECK(applied IN (0,1))
+);
+CREATE TABLE IF NOT EXISTS canon_review (
+  analysis_id TEXT PRIMARY KEY REFERENCES analysis(id)
 );
 CREATE TABLE IF NOT EXISTS canon_element (
   id INTEGER PRIMARY KEY, project_id TEXT NOT NULL REFERENCES project(id),
@@ -78,7 +95,7 @@ CREATE TABLE IF NOT EXISTS agent_run (
   id INTEGER PRIMARY KEY, analysis_id TEXT NOT NULL REFERENCES analysis(id),
   role TEXT NOT NULL, phase TEXT NOT NULL, cycle INTEGER NOT NULL CHECK(cycle BETWEEN 0 AND 3),
   model TEXT, thread_id TEXT, latency_ms REAL NOT NULL CHECK(latency_ms>=0),
-  input_tokens INTEGER, output_tokens INTEGER, reasoning_tokens INTEGER, cached_tokens INTEGER,
+  total_tokens INTEGER, input_tokens INTEGER, output_tokens INTEGER, reasoning_tokens INTEGER, cached_tokens INTEGER,
   status TEXT NOT NULL, error_code TEXT, started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS tool_call (

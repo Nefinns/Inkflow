@@ -88,7 +88,7 @@ def test_creative_requires_two_approvals_and_every_diff(service, provider, sourc
 
 def test_supervisor_retry_ceiling(service, source, provider):
     provider.reject = True
-    state = service.start(AnalysisIn(source_version_id=source["id"], mode="controlada"))
+    state = service.start(AnalysisIn(source_version_id=source["id"], mode="analisis"))
     assert state["status"] == "failed"
     assert state["cycle"] == 3
     assert provider.calls.count(("editor", "EditorialResult")) == 4

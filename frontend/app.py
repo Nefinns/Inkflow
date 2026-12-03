@@ -1,4 +1,6 @@
 """Interfaz local de InkFlow Studio."""
+import re
+from datetime import datetime, timezone
 from html import escape
 from pathlib import Path
 
@@ -177,7 +179,16 @@ def new_analysis(version, health, mode):
                            "La versión resultante conservará el resto del texto.")
             else:
                 st.caption(f"Edición creativa · {count:,} de {limit:,} palabras.")
+        if st.button("Cargar modelos de mi cuenta", key=f"load-models-{version}"):
+            st.session_state.diagnostics = request("GET", "/health", params={"diagnose": "true"})["llm"]
+        session = st.session_state.get("diagnostics", {})
+        if session and not session.get("ready"):
+            st.caption(session.get("hint", "No se pudo obtener la lista de modelos."))
+        default_model = health.get("configured_model") or session.get("default_model")
+        default_label = f"Predeterminado · {default_model}" if default_model else "Predeterminado de Codex"
         with st.form(f"new-{version}"):
+            model = st.selectbox("Modelo del análisis", [None, *session.get("models", [])],
+                                 format_func=lambda item: item or default_label, key=f"model-{version}")
             verify = st.checkbox("Consultar Wikimedia para hechos públicos pertinentes")
             instructions = st.text_area("Instrucciones editoriales", max_chars=3000)
             consent = st.checkbox("Autorizo enviar el texto a Codex para este análisis")
@@ -186,7 +197,7 @@ def new_analysis(version, health, mode):
                 if not consent:
                     st.warning("Autoriza el envío del texto para iniciar el análisis.")
                     return
-                result = update("POST", "/analyses", params={"background": True}, json={"source_version_id": version, "mode": mode,
+                result = update("POST", "/analyses", params={"background": True}, json={"source_version_id": version, "mode": mode, "model": model,
                                 "verify_real_world": verify, "allow_creative_prefix": over_limit, "creative_level": level, "allowed_changes": allowed,
                                 "author_instructions": instructions})
                 st.session_state[f"studio-run-{version}-{mode}"] = result["analysis_id"]
@@ -216,19 +227,23 @@ def category_label(category):
 
 def review_decisions(state):
     if state.get("phase") == "decisiones":
-        return st.session_state.setdefault(f"decisions-{state['analysis_id']}", {})
+        saved = {decision["proposal_id"]: decision for decision in state.get("decisions", [])}
+        return st.session_state.setdefault(f"decisions-{state['analysis_id']}", saved)
     return {decision["proposal_id"]: decision for decision in state.get("decisions", [])}
 
 
 def review_metrics(observations, decisions):
     total = len(observations)
     rejected = sum(d["action"] == "rechazar" for d in decisions.values())
-    accepted = len(decisions) - rejected
+    noted = sum(d["action"] == "revisada" for d in decisions.values())
+    accepted = len(decisions) - rejected - noted
     cells = [("Sugerencias de mejora", total, ""), ("Aceptadas", accepted, "accepted"),
              ("Rechazadas", rejected, "rejected"), ("Pendientes", total - len(decisions), "")]
     st.html('<div class="inkflow-metrics">' + "".join(
         f'<div class="{style}"><b>{count}</b><span>{label}</span></div>' for label, count, style in cells
     ) + "</div>")
+    if noted:
+        st.caption(f"Revisadas sin cambio · {noted}")
 
 
 def move_widget(key, value, chapter_key=None):
@@ -247,12 +262,59 @@ def correction_excerpt(label, replacement, parts, field):
             f"{escape(prefix)}{value}{escape(suffix)}</div>")
 
 
+def manual_proposal_form(state):
+    token = state["analysis_id"]
+    rows = {row["id"]: row["text"] for row in state["source"]["paragraphs"]}
+    with st.expander("Agregar corrección manual"):
+        paragraph = st.selectbox("Párrafo", rows, format_func=lambda key: f"{key} · {rows[key][:75]}",
+                                 key=f"manual-paragraph-{token}")
+        text = rows[paragraph]
+        st.text(text)
+        key = f"{token}-{paragraph}"
+        original = st.text_area("Fragmento que quieres cambiar", key=f"manual-anchor-{key}", max_chars=5000)
+        positions = []
+        if original:
+            start = text.find(original)
+            while start >= 0:
+                positions.append(start)
+                start = text.find(original, start + 1)
+        position = positions[0] if positions else None
+        if len(positions) > 1:
+            position = st.selectbox("Aparición que quieres cambiar", positions, index=None,
+                                    format_func=lambda start: f"Carácter {start} · {text[max(0,start-25):start+len(original)+25]}",
+                                    key=f"manual-position-{key}-{original}")
+        elif original and not positions:
+            match = re.search(re.escape(original), text, re.IGNORECASE)
+            if match:
+                exact = match.group()
+                st.caption(f"En el manuscrito figura «{exact}». Las mayúsculas son distintas.")
+                st.button("Usar el fragmento del manuscrito", key=f"use-fragment-{key}",
+                          on_click=move_widget, args=(f"manual-anchor-{key}", exact))
+            else:
+                st.caption("Copia el fragmento tal como aparece en el párrafo.")
+        with st.form(f"manual-proposal-{key}"):
+            replacement = st.text_area("Reemplazo (déjalo vacío para eliminar el fragmento)", max_chars=3000)
+            add = st.form_submit_button("Agregar a las propuestas", disabled=position is None)
+        if add and replacement == original:
+            st.info("Ese párrafo ya contiene el texto propuesto. Puedes marcar la observación como revisada.")
+            return
+        if add:
+            result = update("POST", f"/analyses/{token}/manual-proposals", json={
+                "approval_hash": state["approval_hash"], "paragraph_id": paragraph, "position": position,
+                "original": original, "replacement": replacement})
+            st.session_state[f"studio-selected-{token}"] = result["observations"][-1]["id"]
+            st.session_state[f"filter-{token}"] = "Todas"
+            st.rerun()
+
+
 def observation_view(state):
     observations = state.get("observations", [])
     rows = state["source"]["paragraphs"]
     token = state["analysis_id"]
     decisions = review_decisions(state)
     review_metrics(observations, decisions)
+    if state.get("phase") == "decisiones" and not state.get("recoverable"):
+        manual_proposal_form(state)
     if not observations:
         st.info("La ejecución todavía no tiene hallazgos disponibles.")
         if rows:
@@ -289,7 +351,12 @@ def observation_view(state):
                            if any(row["id"] == observation["paragraph_id"] for row in chapter_rows)), 0)
     paragraph = next((row["text"] for row in rows if row["id"] == observation["paragraph_id"]), None)
     recorded = decisions.get(selected)
+    locations = state.get("correction_locations", {}).get(selected, [])
+    if located := next((span for span in locations if recorded and recorded.get("position") == span["start"]),
+                       locations[0] if len(locations) == 1 else None):
+        observation = {**observation, "original": located["text"], "start": located["start"]}
     parts = excerpt_parts(paragraph, observation, recorded.get("position") if recorded else None)
+
 
     with left.container(key=f"studio_card_manuscript_{token}", border=True):
         st.subheader("Manuscrito")
@@ -320,44 +387,87 @@ def observation_view(state):
                 f'<div class="inkflow-explanation">{escape(justification)}</div>')
         if observation["evidence_ids"]:
             st.caption("Evidencia · " + ", ".join(observation["evidence_ids"]))
+            source_links(state, observation["evidence_ids"])
         if recorded:
-            st.caption("Decisión · " + {"aprobar": "Aceptada", "rechazar": "Rechazada", "editar": "Editada"}[recorded["action"]])
-        if state.get("phase") == "decisiones":
-            if state.get("manual_origin") and not observation["applicable"]:
-                st.caption("Comprueba la ubicación antes de aplicar esta sugerencia. Las consultas quedan para revisión.")
-            correction_actions(token, observation, paragraph or "", decisions, recorded)
+            st.caption("Decisión · " + {"aprobar": "Aceptada", "rechazar": "Rechazada", "editar": "Editada",
+                                      "catalogo": "Título de catálogo aceptado", "revisada": "Revisada sin cambio"}[recorded["action"]])
+        if state.get("phase") == "decisiones" and not state.get("recoverable"):
+            catalog_title = state["source"]["title"] if selected in state.get("catalog_proposals", []) else None
+            if observation["category"] == "publicacion" and not locations:
+                if any(row.get("heading") and row["text"] == observation.get("replacement") for row in rows):
+                    st.info("El encabezado del manuscrito ya coincide con la propuesta.")
+                st.caption(f"Título actual en el catálogo · {state.get('catalog_title', state['source']['title'])}")
+            correction_actions(token, observation, paragraph, decisions, recorded, locations, catalog_title)
 
 
-def correction_actions(token, observation, paragraph, decisions, recorded):
+def source_links(state, ids):
+    for ref in state.get("references", []):
+        if ref["id"] in ids and ref.get("url"):
+            st.link_button(f"{ref['id']} · {ref.get('title') or 'Wikipedia'}", ref["url"])
+            if ref.get("revision"):
+                st.caption(f"Revisión {ref['revision']}")
+
+
+def correction_actions(token, observation, paragraph, decisions, recorded, locations, catalog_title):
     selected = observation["id"]
-    original = observation["original"] or ""
-    positions = [i for i in range(len(paragraph)) if original and paragraph.startswith(original, i)]
-    needs_location = not observation["applicable"] and len(positions) > 1 and observation["replacement"] is not None
-    position = None
-    if needs_location:
-        position = st.selectbox("Ubicación de la corrección", [None, *positions],
-                                index=([None, *positions].index(recorded["position"])
+    positions = {span["start"]: span for span in locations}
+    position = next(iter(positions)) if len(positions) == 1 else None
+    if len(positions) > 1:
+        options = [None, *positions]
+        position = st.selectbox("Ubicación de la corrección", options,
+                                index=(options.index(recorded["position"])
                                        if recorded and recorded.get("position") in positions else 0),
                                 format_func=lambda point: "Elige una coincidencia" if point is None else
-                                    f"Carácter {point} · {paragraph[max(0, point - 15):point + len(original) + 15]}",
+                                    f"Carácter {point} · {paragraph[max(0, point-15):positions[point]['end']+15]}",
                                 key=f"position-{token}-{selected}")
-    can_edit = observation["applicable"] or position is not None
+    can_edit = position is not None
+    can_anchor = not locations and bool(paragraph)
+    if not can_edit:
+        if len(positions) > 1:
+            st.caption("Elige la aparición exacta para aplicar el cambio.")
+        elif can_anchor and observation["original"] is None:
+            st.caption("Esta consulta no trae un reemplazo validado. Puedes escribir y aceptar tu propia corrección.")
+        elif can_anchor:
+            st.caption("La cita no coincide con el manuscrito. Indica el fragmento exacto para aceptar tu corrección.")
+        elif paragraph is None:
+            st.caption("La observación carece de un párrafo de destino. Para editar el texto, elige el párrafo en Agregar corrección manual.")
+    if catalog_title and st.button("Aceptar título de catálogo", key=f"catalog-{token}-{selected}",
+                             help="Se guardará al confirmar el resultado final."):
+        decisions[selected] = {"proposal_id": selected, "action": "catalogo",
+                               "anchor": catalog_title, "replacement": observation["replacement"]}
+        st.rerun()
+    if not can_edit and st.button("Marcar como revisada sin cambio", key=f"note-{token}-{selected}"):
+        decisions[selected] = {"proposal_id": selected, "action": "revisada"}
+        st.rerun()
     accept, reject, edit = st.columns([1, 1, 1.35], gap="small")
-    with accept.container(key=f"studio_accept_{token}"):
-        approve = st.button("Aceptar", key=f"accept-{token}-{selected}", disabled=not can_edit, width="stretch")
+    approve = False
+    if not can_anchor and (locations or not catalog_title):
+        with accept.container(key=f"studio_accept_{token}"):
+            approve = st.button("Aceptar", key=f"accept-{token}-{selected}", disabled=not can_edit, width="stretch")
     with reject.container(key=f"studio_reject_{token}"):
         decline = st.button("Rechazar", key=f"reject-{token}-{selected}", width="stretch")
     edited = None
     save = False
-    with edit.popover("Editar propuesta", disabled=not can_edit, width="stretch"):
+    anchor = None
+    edit_column = accept if can_anchor else edit
+    with edit_column.popover("Aceptar con edición" if can_anchor else "Editar propuesta",
+                             disabled=not (can_edit or can_anchor), width="stretch"):
         with st.form(f"edit-{token}-{selected}"):
+            if can_anchor:
+                st.text(paragraph)
+                anchor = st.text_area("Fragmento exacto del párrafo", value=(recorded or {}).get("anchor") or "")
             prior_text = recorded["replacement"] if recorded and recorded["action"] == "editar" else observation["replacement"]
             edited = st.text_area("Texto de reemplazo", value=prior_text or "")
-            save = st.form_submit_button("Guardar edición", type="primary")
+            save = st.form_submit_button("Aceptar corrección" if can_anchor else "Guardar edición", type="primary")
+    if save and can_anchor and (not anchor or paragraph.count(anchor) != 1
+                               or paragraph.find(anchor, paragraph.find(anchor) + 1) >= 0):
+        st.error("Copia un fragmento que aparezca una sola vez en este párrafo.")
+        return
     if approve or decline or save:
         action = "aprobar" if approve else "rechazar" if decline else "editar"
         decisions[selected] = {"proposal_id": selected, "action": action,
-                               "replacement": edited if save else None, "position": position}
+                               "replacement": edited if save else None, "position": position,
+                               "anchor": anchor if save and can_anchor else None}
         st.rerun()
 
 
@@ -365,9 +475,11 @@ def downloads(state, kinds, *, stacked=False):
     token = state["analysis_id"]
     formats = {"reporte": ["pdf", "md", "txt"], "manuscrito": ["docx", "md", "txt"],
                "borrador-creativo": ["docx", "md", "txt"],
+               "borrador-controlado": ["docx", "md", "txt"],
                "informe": ["pdf", "md", "txt"], "evidencia": ["json", "md"]}
     names = {"reporte": "Reporte editorial", "manuscrito": "Manuscrito aprobado",
              "borrador-creativo": "Versión creativa para revisar",
+             "borrador-controlado": "Borrador de la selección",
              "informe": "Informe creativo", "evidencia": "Evidencia académica"}
     groups = [st.container() for _ in kinds] if stacked else st.columns(len(kinds))
     for column, kind in zip(groups, kinds):
@@ -382,6 +494,22 @@ def downloads(state, kinds, *, stacked=False):
                 _, _, _, filename, mime, content = download
                 st.download_button("Descargar " + names[kind].lower(), content, file_name=filename, mime=mime,
                                    key=f"dl-{token}-{kind}")
+
+
+def selection_download(token, endpoint, selection, label):
+    key = f"studio-draft-{token}-{endpoint}"
+    if st.button("Preparar " + label, key=key + "-prepare"):
+        try:
+            response = request("POST", f"/analyses/{token}/{endpoint}", json=selection, raw=True)
+        except APIError as error:
+            st.error(str(error))
+        else:
+            filename = response.headers["Content-Disposition"].split('filename="', 1)[1].rstrip('"')
+            st.session_state[key] = (selection, response.content, filename)
+    draft = st.session_state.get(key)
+    if draft and draft[0] == selection:
+        st.download_button("Descargar " + label, draft[1], draft[2],
+                           mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document", key=key + "-file")
 
 
 def approval_workflow(state):
@@ -402,12 +530,16 @@ def approval_workflow(state):
         with st.container(key=f"studio_bar_{token}", border=True):
             progress, action = st.columns([1.75, 1], vertical_alignment="center")
             progress.progress(percentage, text=f"Progreso de revisión · {len(decisions)} de {total} revisadas ({percentage:.0%})")
-            preview = action.button("Previsualizar cambios elegidos" if state.get("manual_origin") else
-                                    "Revisar y aprobar versión", icon=":material/check:", type="primary", width="stretch")
+            preview = action.button("Previsualizar y finalizar", icon=":material/check:", type="primary", width="stretch")
+        selection = {**body, "phase": phase, "approve": True, "decisions": list(decisions.values())}
+        if any(item["action"] in {"aprobar", "editar"} for item in decisions.values()):
+            with st.popover("Descargar borrador DOCX"):
+                st.caption("Incluye los cambios que elegiste. Puedes seguir revisando después de descargarlo.")
+                selection_download(token, "draft", selection, "borrador DOCX")
         with st.popover("Otras acciones"):
             if not state.get("manual_origin") and st.button("Aprobar todas las aplicables"):
                 for row in state.get("observations", []):
-                    if row["applicable"]:
+                    if len(state.get("correction_locations", {}).get(row["id"], [])) == 1:
                         decisions.setdefault(row["id"], {"proposal_id": row["id"], "action": "aprobar", "replacement": None})
                 st.rerun()
             cancel = st.button("Cancelar revisión")
@@ -421,6 +553,7 @@ def approval_workflow(state):
                 st.rerun()
     elif phase == "creativa":
         st.subheader("Alcance de la reescritura")
+        st.caption("Las decisiones por grupo se habilitan cuando la reescritura esté lista.")
         options = state["request"]
         st.caption("Intensidad · " + options["creative_level"])
         st.text(", ".join(CHANGE_LABELS[x] for x in options["allowed_changes"]))
@@ -433,6 +566,11 @@ def approval_workflow(state):
             update("POST", base + "/rewrite", params={"background": True}, json={**body, "approve": approve})
             st.rerun()
     elif phase == "final":
+        creative = state["request"]["mode"] == "creativa"
+        included = None
+        for item in state.get("decisions", []):
+            if item["action"] == "catalogo":
+                st.info(f"Título del catálogo al aprobar · {item['anchor']} → {item['replacement']}")
         if state.get("candidate") and state.get("diff"):
             st.subheader("Vista previa")
             before, after = st.columns(2)
@@ -440,28 +578,54 @@ def approval_workflow(state):
                 st.caption("Original")
                 manuscript_card(state["source"]["paragraphs"])
             with after:
-                st.caption("Versión candidata")
+                st.caption("Reescritura completa" if creative else "Versión candidata")
                 manuscript_card(state["candidate"])
             comments = {item["diff_id"]: item for item in state.get("report", {}).get("justifications", [])}
-            with st.expander(f"Registro de cambios · {len(state['diff'])}"):
-                for item in state["diff"]:
-                    st.text(item["id"])
-                    st.code(item["original"] or "(inserción)", language=None)
-                    st.code(item["replacement"] or "(eliminación)", language=None)
-                    if item["id"] in comments:
-                        st.text(comments[item["id"]]["reason"])
-                        st.text(comments[item["id"]]["impact"])
+            changes = {item["id"]: item for item in state["diff"]}
+            if creative:
+                st.caption("Conserva los grupos que quieras aplicar. Todos vienen incluidos y puedes quitar cualquiera.")
+                included = st.multiselect("Grupos de cambios que aceptas", list(changes), default=list(changes),
+                                          key=f"creative-selection-{token}")
+                selection_download(token, "creative-draft",
+                                   {**body, "phase": phase, "approve": True, "creative_diff_ids": included},
+                                   "DOCX de la selección")
+            with st.expander(f"Registro de cambios · {len(changes)}"):
+                group = st.selectbox("Grupo para revisar", list(changes), key=f"diff-inspect-{token}")
+                item = changes[group]
+                if included is not None:
+                    st.caption("Incluido en la selección" if group in included else "Rechazado en la selección")
+                st.caption("Original")
+                st.code(item["original"] or "(inserción)", language=None)
+                st.caption("Propuesta")
+                st.code(item["replacement"] or "(eliminación)", language=None)
+                if group in comments:
+                    st.text(comments[group]["reason"])
+                    st.text(comments[group]["impact"])
+                if ids := state.get("creative_sources", {}).get(group, []):
+                    st.caption("Fuentes vinculadas al cambio")
+                    source_links(state, ids)
+                elif creative and state["request"]["verify_real_world"]:
+                    st.caption("Este grupo no tiene una fuente vinculada.")
+        if creative and state.get("references"):
+            with st.expander("Fuentes consultadas durante el análisis"):
+                source_links(state, [item["id"] for item in state["references"]])
         with st.form(f"final-{token}"):
             canon = {item["id"]: f"{item['fact']['name']} · {item['fact']['attribute']} = {item['fact']['value']}"
                      for item in state.get("canon_candidates", [])}
             selected = st.multiselect("Hechos que deseas añadir a la biblia narrativa", canon, format_func=canon.get) if canon else []
             a, b = st.columns(2)
-            approve = a.form_submit_button("Aprobar resultado", type="primary")
+            approve = a.form_submit_button("Aprobar y guardar versión" if state["request"]["mode"] == "controlada" and state.get("diff")
+                                           else "Aprobar resultado", type="primary")
             reject = b.form_submit_button("Rechazar resultado")
             if approve or reject:
-                update("POST", base + "/approval", params={"background": True},
-                       json={**body, "phase": phase, "approve": approve, "canon_ids": selected})
-                st.rerun()
+                try:
+                    update("POST", base + "/approval", params={"background": True},
+                           json={**body, "phase": phase, "approve": approve, "canon_ids": selected,
+                                 "creative_diff_ids": included})
+                except APIError as error:
+                    st.error(str(error))
+                else:
+                    st.rerun()
 
 
 def review(project, health):
@@ -473,6 +637,8 @@ def review(project, health):
     if version is not None:
         mode_names = {value: label for label, value in MODES.items()}
         default = mode_names[entries[0]["mode"]] if entries else "Edición controlada"
+        if st.session_state.pop("studio-open-controlled", False):
+            st.session_state[f"studio-mode-{version}"] = "Edición controlada"
         selected_mode = controls.segmented_control("Modalidad de revisión", list(MODES), default=default,
                                                   label_visibility="collapsed", key=f"studio-mode-{version}")
         mode = MODES[selected_mode or default]
@@ -480,11 +646,16 @@ def review(project, health):
             new_analysis(version, health, mode)
         matching = {item["id"]: f"{item['created_at']} UTC · {item['id'][:8]}"
                     for item in entries if item["mode"] == mode}
+        next_run = st.session_state.pop("studio-next-run", None)
+        if next_run in matching:
+            st.session_state[f"studio-run-{version}-{mode}"] = next_run
         if matching:
             with runs.popover("Historial", icon=":material/history:"):
                 selected = st.selectbox("Ejecución", matching, format_func=matching.get, key=f"studio-run-{version}-{mode}")
             state = request("GET", f"/analyses/{selected}")
     title = state["source"]["title"] if state else project["title"]
+    if state and state["status"] == "completed":
+        title = next((d["replacement"] for d in state.get("decisions", []) if d["action"] == "catalogo"), title)
     status = STATUS.get(state["status"], state["status"]) if state else "Revisión editorial"
     title_block.html(
         '<div class="inkflow-breadcrumb">Mis obras › Revisión editorial</div>'
@@ -509,6 +680,19 @@ def review(project, health):
           state.get("candidate") and state.get("supervisor", {}).get("approved")):
         kinds.append("borrador-creativo")
         st.caption("La reescritura completa está disponible en Exportar. Puedes descargarla antes de guardarla como versión.")
+    if (state["request"]["mode"] == "controlada" and state.get("phase") == "final"
+            and state.get("diff")):
+        kinds.append("borrador-controlado")
+    if state.get("continue_available"):
+        st.caption("Puedes retomar las propuestas pendientes desde las decisiones guardadas.")
+        if st.button("Continuar revisión pendiente", key=f"continue-{state['analysis_id']}"):
+            continued = update("POST", f"/analyses/{state['analysis_id']}/continue")
+            st.session_state["studio-next-run"] = continued["analysis_id"]
+            st.rerun()
+    if state.get("review_notice"):
+        st.warning("La supervisión tiene observaciones o quedó incompleta. Comprueba cada propuesta antes de aplicarla.")
+        with st.expander("Ver observaciones de supervisión"):
+            st.text(state["review_notice"])
     with export_block.popover("Exportar", icon=":material/download:", type="primary", width="stretch"):
         downloads(state, kinds, stacked=True)
     if state.get("status_message"):
@@ -518,15 +702,19 @@ def review(project, health):
             st.code(r".\.venv\Scripts\python.exe -m scripts.check_codex --detalle", language="powershell")
         else:
             st.warning(message)
-        if (state["status"] == "failed" and state["request"]["mode"] == "controlada" and
-                message.startswith("supervision ·") and any(item["applicable"] for item in state.get("observations", []))):
-            st.caption("Puedes revisar las propuestas existentes individualmente sin repetir el análisis.")
-            if st.button("Abrir revisión manual", type="primary", icon=":material/edit:"):
-                update("POST", f"/analyses/{state['analysis_id']}/manual")
-                st.rerun()
+    if state.get("manual_available"):
+        controlled = state["request"]["mode"] == "controlada"
+        st.caption("Puedes corregir el texto y revisar los informes guardados sin volver a llamar a Codex.")
+        if not controlled:
+            st.caption("Se abrirá una edición controlada del manuscrito original. La ejecución actual seguirá en el historial.")
+        if st.button("Abrir revisión manual", type="primary", icon=":material/edit:"):
+            manual = update("POST", f"/analyses/{state['analysis_id']}/manual")
+            st.session_state["studio-next-run"] = manual["analysis_id"]
+            st.session_state["studio-open-controlled"] = True
+            st.rerun()
     if state.get("manual_origin"):
         st.info("Revisión manual. Elige las sugerencias que quieras aplicar y revisa la vista previa.")
-        with st.expander("Observaciones del supervisor"):
+        with st.expander("Motivo de la revisión manual"):
             st.text(state["manual_origin"])
     for warning in state["source"].get("warnings", []):
         st.caption(warning)
@@ -555,13 +743,26 @@ def bible(project, health):
         with st.expander("Ejecución de origen"):
             state = select_run(project, health)
         terms = term.split()
-        detected = [item["fact"] for item in state.get("canon_candidates", [])] if state else []
-        detected = [fact for fact in detected if (kind is None or fact["kind"] == kind)
-                    and all(word in " ".join((fact["name"], fact["attribute"], fact["value"])).casefold()
-                            for word in terms)]
+        candidates = state.get("bible_candidates", []) if state else []
+        detected = {item["id"]: item["fact"] for item in candidates
+                    if (kind is None or item["fact"]["kind"] == kind)
+                    and all(word in " ".join(item["fact"][field] for field in ("name", "attribute", "value")).casefold()
+                            for word in terms)}
         st.subheader("Hechos detectados en esta ejecución")
         if detected:
-            st.dataframe(detected, hide_index=True)
+            st.dataframe(list(detected.values()), hide_index=True)
+            with st.form(f"bible-approval-{state['analysis_id']}"):
+                selected = st.multiselect(
+                    "Hechos para guardar", list(detected),
+                    format_func=lambda key: "{name} · {attribute}: {value} ({paragraph_id})".format(**detected[key]),
+                )
+                if st.form_submit_button("Aprobar hechos y guardar en canon"):
+                    if selected:
+                        update("POST", f"/analyses/{state['analysis_id']}/canon",
+                               json={"canon_ids": selected, "candidates_hash": state["bible_hash"]})
+                        st.success("Hechos aprobados y guardados en la Biblia narrativa.")
+                    else:
+                        st.info("Selecciona al menos un hecho.")
         else:
             st.info("No hay hechos que coincidan con los filtros.")
     if status != "Detectado":
@@ -597,17 +798,70 @@ def publishing(project, health):
     downloads(state, ["reporte"])
 
 
+def account_quota():
+    if st.button("Consultar cuota de Codex"):
+        previous = st.session_state.get("account-quota", {})
+        current = request("GET", "/codex/quota")
+        if current.get("windows"):
+            st.session_state["previous-quota"] = previous if previous.get("windows") else {}
+        st.session_state["account-quota"] = current
+    snapshot = st.session_state.get("account-quota")
+    if snapshot is None:
+        return
+    if not snapshot["windows"]:
+        st.caption(snapshot.get("hint", "Codex no informó ventanas de cuota para esta cuenta."))
+        return
+    st.caption("Porcentaje usado por la cuenta. La diferencia entre consultas incluye la actividad de otras sesiones.")
+    st.caption("Lectura UTC · " + snapshot["read_at"].split(".")[0].replace("T", " "))
+    previous = st.session_state.get("previous-quota", {})
+    same_account = snapshot.get("account_key") and snapshot["account_key"] == previous.get("account_key")
+    prior = previous.get("windows", []) if same_account else []
+    for window in snapshot["windows"]:
+        minutes = window["minutes"]
+        duration = (f"{minutes // 60} h" if minutes and minutes % 60 == 0 else
+                    f"{minutes} min" if minutes else window["window"])
+        reset = window["resets_at"]
+        before = next((old for old in prior if reset is not None and old["resets_at"] == reset and
+                       (old["group"], old["window"], old["minutes"]) ==
+                       (window["group"], window["window"], minutes)), None)
+        delta = window["used_percent"] - before["used_percent"] if before is not None else None
+        st.metric(f"{window['label']} · {duration}", f"{window['used_percent']} %",
+                  delta=f"{delta:+} puntos desde la lectura anterior" if delta is not None else None,
+                  delta_color="off")
+        if reset is not None:
+            st.caption("Reinicio · " + datetime.fromtimestamp(reset, timezone.utc).strftime("%d/%m/%Y %H:%M UTC"))
+
+
 def observability(project, health):
     st.title("Observabilidad")
     if st.button("Comprobar sesión y modelos"):
         st.session_state.diagnostics = request("GET", "/health", params={"diagnose": "true"})["llm"]
     if "diagnostics" in st.session_state:
-        st.json(st.session_state.diagnostics)
+        st.json({key: value for key, value in st.session_state.diagnostics.items() if key != "quota"})
+    account_quota()
     state = select_run(project, health)
     if state is None:
         return
     st.caption(f"Ciclos de reparación · {state['cycle']} · Costo monetario por ejecución · N/D")
-    for run in request("GET", f"/analyses/{state['analysis_id']}/metrics"):
+    metrics = request("GET", f"/analyses/{state['analysis_id']}/metrics", params={"summary": True})
+    usage = metrics["usage"]
+    st.subheader("Consumo del análisis")
+    models = ", ".join(usage["models"]) or state.get("resolved_model") or state["request"].get("model")
+    if models:
+        st.caption(f"Modelo · {models}")
+    cells = st.columns(3)
+    for cell, field, label in zip(cells, ["total_tokens", "input_tokens", "output_tokens"],
+                                 ["Tokens registrados", "Entrada", "Salida"]):
+        value = usage[field]
+        cell.metric(label, f"{value:,}" if value is not None else "N/D")
+    st.caption(f"Llamadas con total de tokens · {usage['measured']} de {usage['calls']} registradas")
+    if usage["measured"] < usage["calls"]:
+        st.caption("Suma parcial. Algunas llamadas antiguas o interrumpidas carecen de un total informado.")
+    if usage["measured"]:
+        for key, label in (("cached_tokens", "Entrada en caché"), ("reasoning_tokens", "Salida de razonamiento")):
+            if usage[key] is not None:
+                st.caption(f"{label} · {usage[key]:,}")
+    for run in metrics["runs"]:
         with st.expander(f"{run['role'].capitalize()} · {run['phase']} · {run['status']} · {run['latency_ms']:.0f} ms"):
             st.json(run)
     downloads(state, ["evidencia"])
@@ -632,6 +886,19 @@ def background_activity(watched=None):
     elif title := st.session_state.get("studio-latest-job"):
         st.text(f"Resultado actualizado · {title}")
         st.caption("Consulta el historial en Revisión editorial.")
+    if watched and (job := jobs.get(watched[0])):
+        titles = {"review": "Revisión", "rewrite": "Reescritura", "justify": "Justificación"}
+        labels = {"running": "En curso", "ok": "Listo", "error": "Con error"}
+        agents = job.get("agents", [])
+        running = [event["role"].capitalize() for event in agents if event["status"] == "running"]
+        title = ("Trabajando: " + ", ".join(running) if running else
+                 "Esperando turno" if job["status"] == "queued" else "Preparando la siguiente etapa")
+        with st.status(title, state="running", expanded=True):
+            for event in agents:
+                elapsed = event.get("latency_ms")
+                timing = f" · {elapsed / 1000:.1f} s" if elapsed is not None else ""
+                st.text(f"Ciclo {event['cycle']} · {event['role'].capitalize()} · "
+                        f"{titles.get(event['phase'], event['phase'])} · {labels[event['status']]}{timing}")
     if watched:
         analysis_id, displayed_status = watched
         if jobs.get(analysis_id, {}).get("status") != displayed_status:
@@ -677,8 +944,11 @@ def main():
     else:
         watched = {"Revisión editorial": review, "Biblia narrativa": bible, "Publicación": publishing,
                    "Observabilidad": observability}[page](project, health)
-    with st.sidebar:
+    if watched:
         background_activity(watched)
+    else:
+        with st.sidebar:
+            background_activity()
 
 
 try:

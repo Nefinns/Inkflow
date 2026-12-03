@@ -18,10 +18,12 @@ def _check_project(project_id: str) -> None:
 
 
 @server.tool()
-def consultar_canon(project_id: str, consulta: Annotated[str, Field(max_length=100)] = "") -> dict[str, Any]:
+def consultar_canon(project_id: str, consulta: Annotated[str, Field(max_length=100)] = "",
+                    limite: Annotated[int, Field(ge=1, le=150)] = 150) -> dict[str, Any]:
     """Lee hechos de canon previamente aprobados del proyecto de esta ejecución."""
     _check_project(project_id)
-    return repo.canon(project_id, consulta)
+    result = repo.canon(project_id, consulta)
+    return {key: rows[:limite] for key, rows in result.items()}
 
 
 @server.tool()
