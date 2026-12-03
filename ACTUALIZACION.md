@@ -47,3 +47,34 @@ Para diagnosticar Codex, ejecuta el comando en PowerShell con el nombre del mód
 ```powershell
 .\.venv\Scripts\python.exe -m scripts.check_codex
 ```
+
+## Biblioteca y diagnóstico de Codex
+
+En **Mis obras**, crea una ficha por proyecto y selecciona **Abrir obra** antes de cargar sus manuscritos. El selector **Obra** de la barra lateral permite cambiar de proyecto desde cualquier sección. El historial y la biblia narrativa corresponden a la obra activa. Puedes recargar la página para volver a la misma obra. InkFlow conserva los proyectos, manuscritos y revisiones en sus bases SQLite existentes.
+
+Si una revisión muestra `TransportClosedError`, ejecuta el diagnóstico desde la raíz del proyecto. El punto final tras el nombre de módulo genera un error de importación. La opción `--detalle` muestra en PowerShell el mensaje original del runtime para identificar por qué cerró la conexión.
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.check_codex --detalle
+```
+
+## Rendimiento y errores de Codex
+
+En PowerShell, arranca Uvicorn como de costumbre. Durante cada análisis, su terminal registra el comienzo y el final de cada agente, el ciclo y el tiempo transcurrido. Las llamadas a Codex se ejecutan en un proceso aislado. InkFlow establece estos límites predeterminados, que puedes ajustar en `.env` y aplicar reiniciando Uvicorn.
+
+```dotenv
+INKFLOW_CODEX_TIMEOUT=240
+INKFLOW_CODEX_STATUS_TIMEOUT=30
+```
+
+El primer límite abarca el arranque, el hilo y la respuesta de cada llamada. El segundo abarca el diagnóstico. Si se agota el plazo, InkFlow termina el proceso de esa llamada, registra el agente y la última etapa conocida, y deja avanzar la cola. El plazo corresponde a cada llamada, por lo que una revisión completa puede durar más.
+
+El coordinador recibe un esquema y un fragmento inicial. Los especialistas mantienen su revisión del texto. InkFlow reutiliza los datos de sesión durante dos minutos, conserva los resultados válidos cuando se repite la supervisión por un fallo de formato y reutiliza la reescritura cuando necesita regenerar sus justificaciones. La vista creativa mantiene las decisiones del autor.
+
+La interfaz muestra el código, el agente y la etapa cuando están disponibles. Para leer el error original en tu terminal, ejecuta desde la raíz del proyecto:
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.check_codex --detalle
+```
+
+Este diagnóstico también tiene plazo. Un fallo de arranque detallado describe el estado actual de Codex en ese equipo. Los tiempos comparativos con una cuenta real y la terminación del árbol de procesos en Windows requieren verificación local. El paquete incluye las mejoras anteriores de **Mis obras**.

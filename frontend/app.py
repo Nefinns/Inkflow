@@ -88,7 +88,7 @@ def chapters_of(rows):
     return chapters
 
 
-def works(project, health):
+def works(project, health, projects):
     st.title("Mis obras")
     with st.expander("Nueva obra", expanded=project is None):
         with st.form("new-project-form"):
@@ -101,8 +101,19 @@ def works(project, health):
                     "genre": GENRES[genre], "description": description})
                 st.session_state.next_project = result["id"]
                 st.rerun()
-    if project is None:
+    if not projects:
         return
+    st.subheader("Biblioteca de obras")
+    columns = st.columns(min(3, len(projects)))
+    for index, entry in enumerate(projects):
+        active = entry["id"] == project["id"]
+        with columns[index % len(columns)].container(border=True):
+            st.text(entry["title"])
+            st.caption(entry["author"])
+            if st.button("Obra activa" if active else "Abrir obra", key=f"open-project-{entry['id']}",
+                         disabled=active, width="stretch"):
+                st.session_state.next_project = entry["id"]
+                st.rerun()
     st.subheader(project["title"])
     cols = st.columns(2)
     with cols[0]:
@@ -489,7 +500,12 @@ def review(project, health):
     with export_block.popover("Exportar", icon=":material/download:", type="primary", width="stretch"):
         downloads(state, kinds, stacked=True)
     if state.get("status_message"):
-        st.warning(state["status_message"])
+        message = state["status_message"]
+        if message.startswith(("codex_runtime", "codex_timeout", "codex_sesion", "codex_turno", "codex_cuota")):
+            st.warning(message.split(". Ejecuta ", 1)[0])
+            st.code(r".\.venv\Scripts\python.exe -m scripts.check_codex --detalle", language="powershell")
+        else:
+            st.warning(message)
     for warning in state["source"].get("warnings", []):
         st.caption(warning)
     observation_view(state)
@@ -591,10 +607,12 @@ def main():
     projects = request("GET", "/projects")
     by_id = {p["id"]: p for p in projects}
     next_project = st.session_state.pop("next_project", None)
+    if next_project is None and "project" not in st.session_state:
+        next_project = st.query_params.get("obra")
     if next_project in by_id:
         st.session_state.project = next_project
     with st.sidebar:
-        project_id = st.selectbox("Obra", by_id, format_func=lambda key: by_id[key]["title"], key="project") if projects else None
+        project_id = st.selectbox("Obra", by_id, format_func=lambda key: f"{by_id[key]['title']} · {by_id[key]['author']} · {key[:8]}", key="project") if projects else None
         st.caption("Índice editorial listo" if health["rag_ready"] else "Índice pendiente · python -m scripts.build_rag")
         with st.container(border=True):
             st.markdown("**Codex (local)**")
@@ -606,10 +624,13 @@ def main():
                     st.success("Conectado")
                 else:
                     st.warning(diagnostic.get("hint", "Sesión pendiente"))
+                    st.code(r".\.venv\Scripts\python.exe -m scripts.check_codex", language="powershell")
+    if project_id and st.query_params.get("obra") != project_id:
+        st.query_params["obra"] = project_id
     project = by_id.get(project_id)
     watched = None
     if page == "Mis obras":
-        works(project, health)
+        works(project, health, projects)
     elif not project:
         st.info("Crea una obra desde Mis obras.")
     else:

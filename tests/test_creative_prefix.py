@@ -44,3 +44,23 @@ def test_partial_creative_edit_preserves_remainder(settings, source, provider, m
         assert studio.repo.version(source["id"])["paragraphs"] == source["paragraphs"]
     finally:
         studio.close()
+
+
+def test_creative_retry_reuses_rewrite_when_justification_is_incomplete(service, source, provider, monkeypatch):
+    infer = provider.infer
+    calls = []
+
+    def report_once_incomplete(**kwargs):
+        result = infer(**kwargs)
+        schema = kwargs["schema"].__name__
+        calls.append(schema)
+        if schema == "CreativeReport" and calls.count("CreativeReport") == 1:
+            result.data["justifications"] = []
+        return result
+
+    monkeypatch.setattr(provider, "infer", report_once_incomplete)
+    start = service.start(AnalysisIn(source_version_id=source["id"], mode="creativa", allowed_changes=["lenguaje"]))
+    state = service.resume(start["analysis_id"], RewriteIn(approve=True, approval_hash=start["approval_hash"]))
+    assert state["phase"] == "final"
+    assert calls.count("CreativeText") == 1
+    assert calls.count("CreativeReport") == 2

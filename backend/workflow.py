@@ -1,4 +1,5 @@
 """Flujo editorial con checkpoints e interrupciones reales de LangGraph."""
+import logging
 from concurrent.futures import ThreadPoolExecutor
 from time import monotonic
 from typing import TypedDict
@@ -14,6 +15,8 @@ from .rag import RagIndex
 from .repository import Repository
 from .schemas import CreativeReport, CreativeText, EditorialResult, Plan, Verdict
 from .tools import calcular_estadisticas, split_at_words
+
+logger = logging.getLogger("uvicorn.error")
 
 ROLES = ("coordinador", "editor", "narrativo", "editorial")
 ROLE_PROMPTS = {
@@ -61,6 +64,7 @@ class State(TypedDict, total=False):
     final_version_id: str | None
     background_checks: bool
     creative_prefix: int | None
+    creative_draft: dict | None
 
 
 def state_error(code: str, message: str) -> dict:
@@ -70,6 +74,7 @@ def state_error(code: str, message: str) -> dict:
 def compile_graph(repository: Repository, provider: LLMProvider, rag: RagIndex, settings, checkpointer):
     def infer(state: State, role, phase, instructions, context, schema, tools=None):
         start = monotonic()
+        logger.info("InkFlow %s · inicio · %s/%s · ciclo %s", state["analysis_id"][:8], role, phase, state["cycle"])
         entry: dict = {}
         try:
             result = provider.infer(role=role, instructions=instructions, context=context, schema=schema,
@@ -80,6 +85,8 @@ def compile_graph(repository: Repository, provider: LLMProvider, rag: RagIndex, 
             entry = {**exc.trace, "status": "error", "error_code": exc.code}
             raise
         finally:
+            logger.info("InkFlow %s · fin · %s/%s · %.1f s · %s", state["analysis_id"][:8], role, phase, monotonic() - start,
+                        entry.get("error_code", entry.get("status", "error")))
             repository.trace(state["analysis_id"], role, phase, state["cycle"],
                              {"status": "error", **entry, "latency_ms": (monotonic() - start) * 1000})
 
@@ -114,14 +121,21 @@ def compile_graph(repository: Repository, provider: LLMProvider, rag: RagIndex, 
                    "metadata": {k: source[k] for k in ("title", "author", "genre", "language", "description")},
                    "options": state["request"], "evidence_rag": state["rag"]}
         def run_role(role, plan):
+            role_context = context
+            if role == "coordinador":
+                outline = [{"id": row["id"], "text": row["text"][:120]} for row in rows if row.get("heading")][:20]
+                opening = "\n".join(row["text"][:800] for row in rows[:2])[:1200]
+                role_context = {key: val for key, val in context.items() if key != "paragraphs"}
+                role_context.update(outline=outline, excerpt=opening, statistics=state.get("statistics", {}))
             tools = ROLE_TOOLS[role].copy()
             if role == "narrativo" and state["request"]["verify_real_world"]:
                 tools["wikimedia"] = ("buscar_referencias", "consultar_referencia")
             return infer(state, role, "review", ROLE_PROMPTS[role],
-                         {**context, "plan": plan, "feedback": previous.get("feedback")},
+                         {**role_context, "plan": plan, "feedback": previous.get("feedback")},
                          Plan if role == "coordinador" else EditorialResult, tools)
 
         failures = {}
+        active_role = "coordinador"
         try:
             if "coordinador" in roles:
                 results["coordinador"], _ = run_role("coordinador", results.get("coordinador"))
@@ -141,13 +155,14 @@ def compile_graph(repository: Repository, provider: LLMProvider, rag: RagIndex, 
             if failures:
                 raise next((error for error in failures.values() if not error.repairable),
                            next(iter(failures.values())))
+            active_role = "supervisor"
             verdict, _ = infer(state, "supervisor", "review",
                                "Valida pertinencia, evidencia, cambios exactos y contradicciones. "
                                "Indica qué roles corregir si el informe necesita reparación.",
                                {**context, "results": results, "external_evidence": list(references.values())}, Verdict)
         except ProviderError as exc:
             if exc.repairable:
-                verdict = {"approved": False, "feedback": str(exc), "roles_to_repair": list(failures)}
+                verdict = {"approved": False, "feedback": str(exc), "roles_to_repair": list(failures) or [active_role]}
             else:
                 return {**state_error(exc.code, str(exc)), "results": results, "references": list(references.values())}
 
@@ -224,45 +239,60 @@ def compile_graph(repository: Repository, provider: LLMProvider, rag: RagIndex, 
         context = {"text": text_of(rows, markdown=True), "scope": request,
                    "observations": state["observations"], "repair_feedback": state["supervisor"]["feedback"]}
         candidate, diff, report = [], [], {}
+        draft = state.get("creative_draft") or {}
+        stage = "rewrite"
         try:
-            rewrite, _ = infer(state, "editor", "rewrite",
-                               ("Reescribe únicamente el fragmento recibido. " if remainder else "Reescribe el manuscrito entero. ")
-                               + "Devuelve todo el texto reescrito en Markdown. "
-                               "Solo están permitidas las categorías enumeradas en allowed_changes. "
-                               "Si una restricción pide conservar algo, consérvalo. Respeta los títulos cuando el alcance lo permita.",
-                               context, CreativeText)
+            rewrite = draft.get("rewrite")
+            if rewrite is None:
+                rewrite, _ = infer(state, "editor", "rewrite",
+                                   ("Reescribe únicamente el fragmento recibido. " if remainder else "Reescribe el manuscrito entero. ")
+                                   + "Devuelve todo el texto reescrito en Markdown. "
+                                   "Solo están permitidas las categorías enumeradas en allowed_changes. "
+                                   "Respeta las restricciones del autor y los títulos cuando el alcance lo permita.",
+                                   context, CreativeText)
             candidate = number_rows(text_rows(rewrite["text"], markdown=True))
             diff = differences(rows, candidate)
             if not candidate or not diff:
                 raise ProviderError("sin_diferencias", "La candidata está vacía o no contiene diferencias.", repairable=True)
             if len(diff) > 240:
                 raise ProviderError("demasiados_cambios", "La candidata supera 240 grupos de cambios.", repairable=True)
-            report, _ = infer(state, "editor", "justify",
-                              "Justifica todos los IDs de diferencias una sola vez. "
-                              "Clasifica con precisión e indica el impacto narrativo de cada cambio.",
-                              {"diff": diff, "scope": request}, CreativeReport)
+            draft = {"rewrite": rewrite}
+            stage = "justify"
+            report = (state.get("creative_draft") or {}).get("report")
+            if report is None:
+                report, _ = infer(state, "editor", "justify",
+                                  "Justifica todos los IDs de diferencias una sola vez. "
+                                  "Clasifica con precisión e indica el impacto narrativo de cada cambio.",
+                                  {"diff": diff, "scope": request, "feedback": state["supervisor"]["feedback"]}, CreativeReport)
+            ids = [item["diff_id"] for item in report["justifications"]]
+            if len(ids) != len(diff) or set(ids) != {item["id"] for item in diff}:
+                raise ProviderError("justificaciones_incompletas", "El informe debe cubrir cada grupo del diff exactamente una vez.", repairable=True)
+            if {item["category"] for item in report["justifications"]} - set(request["allowed_changes"]):
+                stage = "rewrite"
+                raise ProviderError("categoria_no_autorizada", "Hay cambios de categorías no autorizadas.", repairable=True)
+            draft["report"] = report
+            stage = "supervise"
             verdict, _ = infer(state, "supervisor", "rewrite",
                                "Comprueba que las diferencias y sus justificaciones respetan todas las restricciones del autor. "
                                "Rechaza cambios sin permiso, informes falsos y cambios que violen las instrucciones.",
                                {"scope": request, "original": context["text"], "candidate": rewrite["text"],
-                                "diff": diff, "report": report}, Verdict)
-            ids = [item["diff_id"] for item in report["justifications"]]
-            if len(ids) != len(diff) or set(ids) != {item["id"] for item in diff}:
-                verdict = {"approved": False, "feedback": "El informe no cubre cada grupo del diff exactamente una vez.",
-                           "roles_to_repair": ["editor"]}
-            if {item["category"] for item in report["justifications"]} - set(request["allowed_changes"]):
-                verdict = {"approved": False, "feedback": "Hay cambios de categorías no autorizadas.",
-                           "roles_to_repair": ["editor"]}
+                                "diff": [{k: v for k, v in item.items() if k not in {"original", "replacement"}}
+                                         for item in diff], "report": report}, Verdict)
+            # Un rechazo editorial requiere una reescritura nueva. Un fallo de formato permite reutilizarla.
+            draft = None
         except ProviderError as exc:
             if not exc.repairable:
                 return state_error(exc.code, str(exc))
+            if stage == "rewrite":
+                draft = None
             verdict = {"approved": False, "feedback": str(exc), "roles_to_repair": ["editor"]}
+            report = report or {}
         if candidate and remainder:
             if joins_paragraph:
                 candidate[-1]["text"] += remainder[0]["text"]
                 remainder = remainder[1:]
             candidate = number_rows([{k: v for k, v in row.items() if k != "id"} for row in candidate + remainder])
-        return {"candidate": candidate, "diff": diff, "report": report, "supervisor": verdict}
+        return {"candidate": candidate, "diff": diff, "report": report, "supervisor": verdict, "creative_draft": draft}
 
     def creative_route(state: State) -> str:
         if state["status"] == "failed":
