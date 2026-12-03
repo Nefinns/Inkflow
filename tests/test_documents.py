@@ -35,6 +35,22 @@ def test_pdf_import_and_generation():
     assert rows[0]["page"] == 1 and warnings
 
 
+def test_pdf_import_reflows_word_fragments_within_a_page(monkeypatch):
+    from types import SimpleNamespace
+    from backend import documents
+
+    fragments = "Vio un faro al otro lado del muelle.".split()
+    pages = [SimpleNamespace(extract_text=lambda: "Capítulo uno\n\n" + "\n\n".join(fragments)),
+             SimpleNamespace(extract_text=lambda: "Inés llegó con una linterna.")]
+    monkeypatch.setattr(documents, "PdfReader", lambda _: SimpleNamespace(pages=pages))
+    rows, _ = read_document("obra.pdf", b"PDF", 100000)
+    assert [(row["heading"], row["page"], row["text"]) for row in rows] == [
+        (1, 1, "Capítulo uno"),
+        (0, 1, " ".join(fragments)),
+        (0, 2, "Inés llegó con una linterna."),
+    ]
+
+
 def test_blank_pdf_requires_ocr():
     writer = PdfWriter()
     writer.add_blank_page(width=100, height=100)

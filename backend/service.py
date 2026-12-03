@@ -8,7 +8,7 @@ from langgraph.graph import START
 from langgraph.types import Command
 
 from .config import Settings
-from .corrections import prepare_patches
+from .corrections import locate, prepare_patches
 from .documents import read_document, text_of
 from .providers.base import LLMProvider
 from .providers.codex import CodexProvider
@@ -16,7 +16,7 @@ from .rag import RagIndex
 from .repository import Repository, new_id
 from .schemas import AnalysisIn, ApprovalIn, RewriteIn
 from .tools import calcular_estadisticas
-from .workflow import compile_graph
+from .workflow import compile_graph, decision_checkpoint
 
 logger = logging.getLogger(__name__)
 
@@ -122,6 +122,29 @@ class Service:
     def active(self) -> list[dict]:
         with self.jobs_lock:
             return [job.copy() for job in self.jobs.values()]
+
+    def open_manual_review(self, analysis_id: str) -> dict:
+        with self.lock:
+            state = self.analysis(analysis_id)
+            if state.get("manual_origin") and state.get("phase") == "decisiones" and not state.get("background_active"):
+                return state
+            if (state["request"]["mode"] != "controlada" or state["status"] != "failed" or
+                    not state.get("status_message", "").startswith("supervision ·")):
+                raise Conflict("La revisión manual requiere una edición controlada detenida por el supervisor.")
+            paragraphs = {row["id"]: row["text"] for row in state["source"]["paragraphs"]}
+            observations = [{**item, "applicable": locate(item, paragraphs) is not None}
+                            for item in state.get("observations", [])]
+            if not any(item["applicable"] for item in observations):
+                raise Conflict("No hay propuestas que coincidan de forma inequívoca con el manuscrito original.")
+            config = self.graph_config(analysis_id)
+            self.graph.update_state(
+                config,
+                {**decision_checkpoint({**state, "observations": observations}), "observations": observations,
+                 "manual_origin": state["status_message"], "canon_candidates": []},
+                as_node="control_pending",
+            )
+            self.graph.invoke(None, config)
+            return self.analysis(analysis_id)
 
     def _submit(self, state: dict, decision: ApprovalIn | RewriteIn | None = None) -> dict:
         analysis_id = state["analysis_id"]

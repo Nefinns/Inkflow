@@ -11,6 +11,7 @@ from .schemas import Paragraph
 TYPES = {".pdf", ".docx", ".md", ".txt"}
 HEADING = re.compile(r"^(#{1,6})[ \t]+(.+)$")
 CHAPTER = re.compile(r"^(cap[ií]tulo|pr[oó]logo|ep[ií]logo)\b", re.I)
+SENTENCE_END = re.compile(r"[.!?…][»”\"')\]]*$")
 
 
 def safe_name(filename: str) -> str:
@@ -40,6 +41,34 @@ def text_rows(text: str, *, markdown: bool = False) -> list[dict]:
 
 def number_rows(rows: list[dict]) -> list[dict]:
     return [Paragraph(id=f"P-{i:04d}", **row).model_dump() for i, row in enumerate(rows, 1)]
+
+
+def reflow_pdf_rows(rows: list[dict]) -> list[dict]:
+    """Agrupa secuencias que el extractor PDF separó palabra por palabra."""
+    output, fragments = [], []
+
+    def flush():
+        if len(fragments) < 6:
+            output.extend(fragments)
+        else:
+            words = []
+            for row in fragments:
+                words.append(row["text"].strip())
+                if len(words) >= 55 or (len(words) >= 8 and SENTENCE_END.search(words[-1])):
+                    output.append({"text": " ".join(words)})
+                    words.clear()
+            if words:
+                output.append({"text": " ".join(words)})
+        fragments.clear()
+
+    for row in rows:
+        if not row.get("heading") and len(row["text"].split()) == 1:
+            fragments.append(row)
+        else:
+            flush()
+            output.append(row)
+    flush()
+    return output
 
 
 def read_document(filename: str, data: bytes, limit: int) -> tuple[list[dict], list[str]]:
@@ -74,7 +103,7 @@ def read_document(filename: str, data: bytes, limit: int) -> tuple[list[dict], l
             pdf = PdfReader(BytesIO(data))
             rows = []
             for page_number, page in enumerate(pdf.pages, 1):
-                page_rows = text_rows(page.extract_text() or "")
+                page_rows = reflow_pdf_rows(text_rows(page.extract_text() or ""))
                 if not page_rows:
                     warnings.append(f"Página {page_number} sin texto extraíble.")
                 rows.extend({**row, "page": page_number} for row in page_rows)

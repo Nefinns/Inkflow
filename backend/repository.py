@@ -173,18 +173,21 @@ class Repository:
             analysis = {"id": analysis_id, "mode": state["request"]["mode"]}
             return self._publish_version(db, analysis, source, candidate) if changed else None, None
 
-    def canon(self, project_id: str, query: str = "") -> dict:
+    def canon(self, project_id: str, query: str = "", *, search: str = "", kind: str | None = None) -> dict:
+        terms = search.casefold().split()
         with self.connect() as db:
             facts = [dict(r) for r in db.execute(
                 """SELECT e.name,e.kind,a.attribute,a.value,a.source_version_id,a.paragraph_ref
                    FROM canon_element e JOIN canon_attribute a ON a.element_id=e.id
                    WHERE e.project_id=? ORDER BY e.name,a.attribute,a.value""", (project_id,)
-            ) if query.casefold() in r["name"].casefold()]
+            ) if (query.casefold() in r["name"].casefold() and (kind is None or r["kind"] == kind)
+                  and all(term in " ".join((r["name"], r["attribute"], r["value"])).casefold() for term in terms))]
             relations = [dict(r) for r in db.execute(
                 """SELECT a.name AS origin,b.name AS destination,r.kind FROM canon_relation r
                    JOIN canon_element a ON a.id=r.origin_id JOIN canon_element b ON b.id=r.destination_id
                    WHERE a.project_id=? AND b.project_id=?""", (project_id, project_id)
-            )]
+            ) if kind is None and all(term in " ".join((r["origin"], r["destination"], r["kind"])).casefold()
+                                     for term in terms)]
         return {"facts": facts[:150], "relations": relations[:150]}
 
     def save_canon(self, project_id: str, facts: list[dict], approval_id: str,

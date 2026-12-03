@@ -11,6 +11,7 @@ from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
 from .documents import text_of
 
 FORMATS = {"reporte": {"pdf", "md", "txt"}, "manuscrito": {"docx", "md", "txt"},
+           "borrador-creativo": {"docx", "md", "txt"},
            "informe": {"pdf", "md", "txt"}, "evidencia": {"json", "md"}}
 CONTENT_TYPES = {"pdf": "application/pdf", "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                  "md": "text/markdown; charset=utf-8", "txt": "text/plain; charset=utf-8", "json": "application/json"}
@@ -136,7 +137,12 @@ def export(state: dict, kind: str, fmt: str, runs: list[dict]) -> tuple[bytes, s
         raise PermissionError("Primero aprueba una versión que contenga cambios.")
     if kind == "informe" and state["request"]["mode"] != "creativa":
         raise ValueError("El informe creativo solo existe para una reescritura.")
-    if kind == "manuscrito":
+    if kind == "borrador-creativo" and not (
+        state["request"]["mode"] == "creativa" and state["status"] == "awaiting_final" and
+        state.get("phase") == "final" and state.get("candidate") and state.get("supervisor", {}).get("approved")
+    ):
+        raise PermissionError("El borrador estará disponible cuando termine la supervisión creativa.")
+    if kind in {"manuscrito", "borrador-creativo"}:
         content = word(state["candidate"]) if fmt == "docx" else text_of(state["candidate"], markdown=fmt == "md").encode()
     elif kind == "evidencia":
         technical = json.dumps(evidence(state, runs), ensure_ascii=False, indent=2)

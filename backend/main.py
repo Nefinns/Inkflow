@@ -104,6 +104,10 @@ def create_app(service: Service | None = None) -> FastAPI:
             response.status_code = 202
         return svc(request).resume(analysis_id, decision, background=background)
 
+    @api.post("/analyses/{analysis_id}/manual")
+    def open_manual(request: Request, analysis_id: str):
+        return svc(request).open_manual_review(analysis_id)
+
     @api.post("/analyses/{analysis_id}/recover")
     def recover(request: Request, response: Response, analysis_id: str, background: bool = False):
         if background:
@@ -124,8 +128,8 @@ def create_app(service: Service | None = None) -> FastAPI:
         return Response(content, media_type=mimetype, headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
     @api.get("/projects/{project_id}/canon")
-    def canon(request: Request, project_id: str):
-        return svc(request).repo.canon(project_id)
+    def canon(request: Request, project_id: str, search: str = "", kind: str | None = None):
+        return svc(request).repo.canon(project_id, search=search, kind=kind)
 
     return api
 

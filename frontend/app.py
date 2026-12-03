@@ -323,6 +323,8 @@ def observation_view(state):
         if recorded:
             st.caption("Decisión · " + {"aprobar": "Aceptada", "rechazar": "Rechazada", "editar": "Editada"}[recorded["action"]])
         if state.get("phase") == "decisiones":
+            if state.get("manual_origin") and not observation["applicable"]:
+                st.caption("Comprueba la ubicación antes de aplicar esta sugerencia. Las consultas quedan para revisión.")
             correction_actions(token, observation, paragraph or "", decisions, recorded)
 
 
@@ -362,8 +364,10 @@ def correction_actions(token, observation, paragraph, decisions, recorded):
 def downloads(state, kinds, *, stacked=False):
     token = state["analysis_id"]
     formats = {"reporte": ["pdf", "md", "txt"], "manuscrito": ["docx", "md", "txt"],
+               "borrador-creativo": ["docx", "md", "txt"],
                "informe": ["pdf", "md", "txt"], "evidencia": ["json", "md"]}
     names = {"reporte": "Reporte editorial", "manuscrito": "Manuscrito aprobado",
+             "borrador-creativo": "Versión creativa para revisar",
              "informe": "Informe creativo", "evidencia": "Evidencia académica"}
     groups = [st.container() for _ in kinds] if stacked else st.columns(len(kinds))
     for column, kind in zip(groups, kinds):
@@ -398,19 +402,23 @@ def approval_workflow(state):
         with st.container(key=f"studio_bar_{token}", border=True):
             progress, action = st.columns([1.75, 1], vertical_alignment="center")
             progress.progress(percentage, text=f"Progreso de revisión · {len(decisions)} de {total} revisadas ({percentage:.0%})")
-            preview = action.button("Revisar y aprobar versión", icon=":material/check:",
-                                    type="primary", width="stretch")
+            preview = action.button("Previsualizar cambios elegidos" if state.get("manual_origin") else
+                                    "Revisar y aprobar versión", icon=":material/check:", type="primary", width="stretch")
         with st.popover("Otras acciones"):
-            if st.button("Aprobar todas las aplicables"):
+            if not state.get("manual_origin") and st.button("Aprobar todas las aplicables"):
                 for row in state.get("observations", []):
                     if row["applicable"]:
                         decisions.setdefault(row["id"], {"proposal_id": row["id"], "action": "aprobar", "replacement": None})
                 st.rerun()
             cancel = st.button("Cancelar revisión")
         if preview or cancel:
-            update("POST", base + "/approval", params={"background": True},
-                   json={**body, "phase": phase, "approve": preview, "decisions": list(decisions.values())})
-            st.rerun()
+            try:
+                update("POST", base + "/approval", params={"background": True},
+                       json={**body, "phase": phase, "approve": preview, "decisions": list(decisions.values())})
+            except APIError as error:
+                st.error(str(error))
+            else:
+                st.rerun()
     elif phase == "creativa":
         st.subheader("Alcance de la reescritura")
         options = state["request"]
@@ -497,6 +505,10 @@ def review(project, health):
         kinds.append("manuscrito")
         if state["request"]["mode"] == "creativa":
             kinds.append("informe")
+    elif (state["request"]["mode"] == "creativa" and state["status"] == "awaiting_final" and
+          state.get("candidate") and state.get("supervisor", {}).get("approved")):
+        kinds.append("borrador-creativo")
+        st.caption("La reescritura completa está disponible en Exportar. Puedes descargarla antes de guardarla como versión.")
     with export_block.popover("Exportar", icon=":material/download:", type="primary", width="stretch"):
         downloads(state, kinds, stacked=True)
     if state.get("status_message"):
@@ -506,6 +518,16 @@ def review(project, health):
             st.code(r".\.venv\Scripts\python.exe -m scripts.check_codex --detalle", language="powershell")
         else:
             st.warning(message)
+        if (state["status"] == "failed" and state["request"]["mode"] == "controlada" and
+                message.startswith("supervision ·") and any(item["applicable"] for item in state.get("observations", []))):
+            st.caption("Puedes revisar las propuestas existentes individualmente sin repetir el análisis.")
+            if st.button("Abrir revisión manual", type="primary", icon=":material/edit:"):
+                update("POST", f"/analyses/{state['analysis_id']}/manual")
+                st.rerun()
+    if state.get("manual_origin"):
+        st.info("Revisión manual. Elige las sugerencias que quieras aplicar y revisa la vista previa.")
+        with st.expander("Observaciones del supervisor"):
+            st.text(state["manual_origin"])
     for warning in state["source"].get("warnings", []):
         st.caption(warning)
     observation_view(state)
@@ -522,18 +544,37 @@ def review(project, health):
 
 def bible(project, health):
     st.title("Biblia narrativa")
-    data = request("GET", f"/projects/{project['id']}/canon")
-    st.subheader("Canon aprobado")
-    if data["facts"]:
-        st.dataframe(data["facts"], hide_index=True)
-    else:
-        st.info("Los hechos aparecerán cuando los apruebes en Revisión editorial.")
-    if data["relations"]:
-        st.dataframe(data["relations"], hide_index=True)
-    state = select_run(project, health)
-    if state and state.get("canon_candidates"):
+    types = {"personaje": "Personaje", "lugar": "Lugar", "objeto": "Objeto",
+             "acontecimiento": "Acontecimiento", "organizacion": "Organización"}
+    search_col, type_col, status_col = st.columns([2, 1, 1])
+    term = search_col.text_input("Buscar nombre, atributo o valor", key=f"bible-search-{project['id']}").strip().casefold()
+    kind = type_col.selectbox("Tipo", [None, *types], format_func=lambda v: types[v] if v else "Todos",
+                              key=f"bible-type-{project['id']}")
+    status = status_col.selectbox("Estado", ["Todos", "Aprobado", "Detectado"], key=f"bible-status-{project['id']}")
+    if status != "Aprobado":
+        with st.expander("Ejecución de origen"):
+            state = select_run(project, health)
+        terms = term.split()
+        detected = [item["fact"] for item in state.get("canon_candidates", [])] if state else []
+        detected = [fact for fact in detected if (kind is None or fact["kind"] == kind)
+                    and all(word in " ".join((fact["name"], fact["attribute"], fact["value"])).casefold()
+                            for word in terms)]
         st.subheader("Hechos detectados en esta ejecución")
-        st.dataframe([x["fact"] for x in state["canon_candidates"]], hide_index=True)
+        if detected:
+            st.dataframe(detected, hide_index=True)
+        else:
+            st.info("No hay hechos que coincidan con los filtros.")
+    if status != "Detectado":
+        params = {"search": term, **({"kind": kind} if kind is not None else {})}
+        data = request("GET", f"/projects/{project['id']}/canon", params=params)
+        st.subheader("Canon aprobado")
+        if data["facts"]:
+            st.dataframe(data["facts"], hide_index=True)
+        else:
+            st.info("No hay hechos que coincidan con los filtros.")
+        if data["relations"]:
+            st.subheader("Relaciones aprobadas")
+            st.dataframe(data["relations"], hide_index=True)
 
 
 def publishing(project, health):

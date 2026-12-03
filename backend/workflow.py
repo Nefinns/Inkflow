@@ -20,17 +20,23 @@ logger = logging.getLogger("uvicorn.error")
 
 ROLES = ("coordinador", "editor", "narrativo", "editorial")
 ROLE_PROMPTS = {
-    "coordinador": "Define un plan concreto de revisión según género, alcance y párrafos. No reescribas.",
-    "editor": ("Revisa gramática, ortografía, puntuación, tipografía y estilo. Llama a calcular_estadisticas "
-               "y detectar_repeticiones. Cada propuesta cita texto literal, párrafo y, si puedes, offset Unicode. "
-               "Incluye observations y canon vacío. No reescribas la obra."),
-    "narrativo": ("Llama a consultar_canon con el project_id dado, buscar_menciones y comparar_atributos. "
-                  "Revisa continuidad, detecta contradicciones y extrae hechos del canon con evidencia. "
+    "coordinador": "Define hasta tres prioridades breves de revisión según género y alcance. No reescribas.",
+    "editor": ("Revisa gramática, ortografía, puntuación y tipografía. Prioriza hasta 18 propuestas claras y "
+               "relevantes según el plan. Evita preferencias de estilo, propuestas duplicadas o que se solapen. "
+               "Llama una vez a calcular_estadisticas y detectar_repeticiones, sin enviar el texto a las herramientas. "
+               "Usa la coincidencia literal más corta que deje el pasaje correcto, el ID, el offset Unicode si lo "
+               "conoces y una frase de justificación. Incluye canon vacío. No reescribas la obra."),
+    "narrativo": ("Revisa continuidad, contradicciones y canon. Da hasta 10 observaciones con citas breves y "
+                  "hasta 10 hechos nuevos explícitos. Deja las ambigüedades como consultas; omite correcciones de "
+                  "gramática y estilo. Llama una vez a consultar_canon con project_id, una vez a buscar_menciones "
+                  "con las entidades relevantes sin enviar párrafos y una vez a comparar_atributos con los valores "
+                  "en disputa, o dos objetos vacíos si no hay atributos en disputa. "
                   "Si la verificación está habilitada usa Wikimedia para hechos públicos pertinentes. "
                   "Envía solo términos públicos breves, nunca citas del manuscrito ni datos personales. "
                   "Usa evidence_ids WIKI- seguido del identificador numérico de página de la referencia consultada."),
-    "editorial": ("Llama a validar_estructura y validar_metadatos. Revisa la preparación editorial y los metadatos. "
-                  "Formula observaciones y acciones; cita solo IDs presentes en la evidencia RAG. Incluye canon vacío."),
+    "editorial": ("Llama a validar_estructura sin enviar el texto y a validar_metadatos. Revisa preparación "
+                  "editorial y metadatos. Da hasta 8 observaciones breves y cita solo IDs de la evidencia RAG. "
+                  "Incluye canon vacío."),
 }
 ROLE_TOOLS = {
     "coordinador": {},
@@ -65,10 +71,40 @@ class State(TypedDict, total=False):
     background_checks: bool
     creative_prefix: int | None
     creative_draft: dict | None
+    manual_origin: str
 
 
 def state_error(code: str, message: str) -> dict:
     return {"status": "failed", "status_message": f"{code} · {message}", "phase": None, "approval_hash": None}
+
+
+def decision_checkpoint(state: dict) -> dict:
+    phase = "decisiones"
+    payload = [state["source"]["content_hash"], state["observations"]]
+    return {"status": "awaiting_decisiones", "phase": phase, "status_message": "",
+            "approval_hash": stable_hash({"phase": phase, "id": state["analysis_id"], "payload": payload})}
+
+
+def distinct_reports(results: dict, paragraphs: dict[str, str], verify_real_world: bool) -> dict:
+    """Retira operaciones idénticas y conserva alternativas que requieren una decisión."""
+    reports = dict(results)
+    seen_patches = set()
+    for role in ROLES[1:]:
+        if role not in results:
+            continue
+        result = results[role]
+        unique = []
+        for observation in result["observations"]:
+            if observation["category"] == "factual" and not verify_real_world:
+                continue
+            if (location := locate(observation, paragraphs)) is not None:
+                key = (observation["paragraph_id"], location, observation["replacement"])
+                if key in seen_patches:
+                    continue
+                seen_patches.add(key)
+            unique.append(observation)
+        reports[role] = {**result, "observations": unique}
+    return reports
 
 
 def compile_graph(repository: Repository, provider: LLMProvider, rag: RagIndex, settings, checkpointer):
@@ -117,7 +153,10 @@ def compile_graph(repository: Repository, provider: LLMProvider, rag: RagIndex, 
         roles = [role for role in ROLES if not state["cycle"] or not repair or role in repair or role not in results]
         source = state["source"]
         rows, _, _ = scoped_rows(state)
-        context = {"project_id": source["project_id"], "paragraphs": rows,
+        paragraph_map = {p["id"]: p["text"] for p in rows}
+        passages = [{"id": row["id"], "text": row["text"],
+                     **({"heading": row["heading"]} if row["heading"] else {})} for row in rows]
+        context = {"project_id": source["project_id"], "paragraphs": passages,
                    "metadata": {k: source[k] for k in ("title", "author", "genre", "language", "description")},
                    "options": state["request"], "evidence_rag": state["rag"]}
         def run_role(role, plan):
@@ -126,15 +165,22 @@ def compile_graph(repository: Repository, provider: LLMProvider, rag: RagIndex, 
                 outline = [{"id": row["id"], "text": row["text"][:120]} for row in rows if row.get("heading")][:20]
                 opening = "\n".join(row["text"][:800] for row in rows[:2])[:1200]
                 role_context = {key: val for key, val in context.items() if key != "paragraphs"}
-                role_context.update(outline=outline, excerpt=opening, statistics=state.get("statistics", {}))
+                stats = {key: val for key, val in state.get("statistics", {}).items() if key != "longitudes_parrafos"}
+                role_context.update(outline=outline, excerpt=opening, statistics=stats)
             tools = ROLE_TOOLS[role].copy()
             if role == "narrativo" and state["request"]["verify_real_world"]:
                 tools["wikimedia"] = ("buscar_referencias", "consultar_referencia")
-            return infer(state, role, "review", ROLE_PROMPTS[role],
+            instructions = ROLE_PROMPTS[role]
+            if state["cycle"] and role in results:
+                instructions += (" Corrige solo lo señalado para tu rol por el supervisor. Devuelve el informe "
+                                 "actualizado y conserva las observaciones del informe previo que sigan siendo válidas.")
+                role_context = {**role_context, "previous_result": results[role]}
+            return infer(state, role, "review", instructions,
                          {**role_context, "plan": plan, "feedback": previous.get("feedback")},
                          Plan if role == "coordinador" else EditorialResult, tools)
 
         failures = {}
+        reports = None
         active_role = "coordinador"
         try:
             if "coordinador" in roles:
@@ -155,24 +201,25 @@ def compile_graph(repository: Repository, provider: LLMProvider, rag: RagIndex, 
             if failures:
                 raise next((error for error in failures.values() if not error.repairable),
                            next(iter(failures.values())))
+            reports = distinct_reports(results, paragraph_map, state["request"]["verify_real_world"])
             active_role = "supervisor"
             verdict, _ = infer(state, "supervisor", "review",
                                "Valida pertinencia, evidencia, cambios exactos y contradicciones. "
-                               "Indica qué roles corregir si el informe necesita reparación.",
-                               {**context, "results": results, "external_evidence": list(references.values())}, Verdict)
+                               "Pide reparación solo para errores que impidan utilizar el informe. Identifica el "
+                               "rol y el párrafo específico. Conserva como consultas las ambigüedades justificadas.",
+                               {**context, "results": reports, "external_evidence": list(references.values())}, Verdict)
         except ProviderError as exc:
             if exc.repairable:
                 verdict = {"approved": False, "feedback": str(exc), "roles_to_repair": list(failures) or [active_role]}
             else:
                 return {**state_error(exc.code, str(exc)), "results": results, "references": list(references.values())}
 
-        paragraph_map = {p["id"]: p["text"] for p in rows}
         available_ids = {r["id"] for r in state["rag"]} | references.keys()
         observations, canon, seen = [], [], set()
+        if reports is None:
+            reports = distinct_reports(results, paragraph_map, state["request"]["verify_real_world"])
         for role in ROLES[1:]:
-            for observation in results.get(role, {}).get("observations", []):
-                if observation["category"] == "factual" and not state["request"]["verify_real_world"]:
-                    continue
+            for observation in reports.get(role, {}).get("observations", []):
                 observation = {**observation, "agent": role, "id": f"COR-{len(observations) + 1:03}"}
                 observation["evidence_ids"] = [v for v in observation["evidence_ids"] if v in available_ids]
                 observation["applicable"] = bool(locate(observation, paragraph_map) is not None)
@@ -202,7 +249,7 @@ def compile_graph(repository: Repository, provider: LLMProvider, rag: RagIndex, 
                 "approval_hash": stable_hash({"phase": phase, "id": state["analysis_id"], "payload": payload})}
 
     def control_pending(state: State):
-        return pending(state, "decisiones", [state["source"]["content_hash"], state["observations"]])
+        return decision_checkpoint(state)
 
     def creative_pending(state: State):
         return pending(state, "creativa", [state["source"]["content_hash"], state["request"]])

@@ -78,3 +78,24 @@ La interfaz muestra el código, el agente y la etapa cuando están disponibles. 
 ```
 
 Este diagnóstico también tiene plazo. Un fallo de arranque detallado describe el estado actual de Codex en ese equipo. Los tiempos comparativos con una cuenta real y la terminación del árbol de procesos en Windows requieren verificación local. El paquete incluye las mejoras anteriores de **Mis obras**.
+
+## Recuperar una edición controlada detenida
+
+1. En **Revisión editorial**, elige **Edición controlada** y abre la ejecución detenida desde **Historial**.
+2. Si la supervisión detuvo la ejecución y se guardaron propuestas que pueden ubicarse en el original, aparecerá **Abrir revisión manual** debajo de la advertencia. Ábrela para volver a ver **Aceptar**, **Rechazar** y **Editar propuesta**. Esta acción usa el checkpoint y puede hacerse sin sesión de Codex.
+3. Elige qué cambios aplicar y pulsa **Previsualizar cambios elegidos**. Si dos cambios afectan el mismo pasaje, rechaza uno antes de continuar.
+4. Verifica la vista previa y pulsa **Aprobar resultado** para guardar una nueva versión. Las observaciones del supervisor están disponibles durante la revisión manual.
+
+## Descargar una edición creativa y filtrar la Biblia narrativa
+
+Cuando termine la supervisión de la reescritura, abre **Exportar → Versión creativa para revisar** y elige DOCX, Markdown o TXT. La descarga incluye la candidata completa y está disponible antes de **Aprobar resultado**. Usa esta última acción si también quieres guardar una versión en InkFlow.
+
+En **Biblia narrativa**, puedes combinar la búsqueda por nombre, atributo o valor con los filtros **Tipo** y **Estado**. La sección **Ejecución de origen** permite cambiar de dónde provienen los hechos detectados. Los hechos del canon aprobado siempre corresponden a la obra seleccionada.
+
+## Reducir el trabajo de los agentes
+
+Las herramientas locales del editor y del narrativo consultan el texto del análisis directamente. Los agentes reciben referencias de párrafo más compactas, buscan menciones en una sola llamada y priorizan los hallazgos de mayor impacto. Se retiran los reemplazos idénticos antes de enviar el informe al supervisor. Las reparaciones reutilizan los informes válidos.
+
+Si un PDF importado antes de este parche aparece dividido palabra por palabra, puedes cargarlo de nuevo para un análisis nuevo. Las nuevas importaciones agrupan esos fragmentos por página. Para retomar un resultado anterior, selecciona el manuscrito que ya figuraba en su historial.
+
+Si quieres limitar la ejecución inicial y sus reparaciones a los ciclos 0 y 1, pon `MAX_RETRIES=1` en tu `.env` y reinicia Uvicorn. El valor `0` permite solo el ciclo inicial. En edición creativa, el mismo límite se comparte entre la revisión y la reescritura. Mantén `REASONING_EFFORT=low` para la primera comparación. En **Observabilidad** puedes consultar la latencia y los tokens registrados de cada llamada cuando estén disponibles. Las pruebas locales usan un proveedor simulado. La mejora de tiempo y cuota requiere medir una ejecución real con Codex.

@@ -192,13 +192,18 @@ class CodexProvider:
         try:
             config = {"model_reasoning_effort": effort, "web_search": "disabled"}
             for server, enabled in tools.items():
+                env = tool_env[server]
+                if server == "editorial" and context.get("paragraphs"):
+                    source_file = Path(workspace) / "editorial-source.json"
+                    source_file.write_text(json.dumps(context["paragraphs"], ensure_ascii=False), encoding="utf-8")
+                    env = {**env, "INKFLOW_EDITORIAL_SOURCE": str(source_file)}
                 bootstrap = (
                     f"import runpy,sys;sys.path.insert(0,{str(ROOT)!r});"
                     f"runpy.run_module('backend.mcp_servers.{server}',run_name='__main__')"
                 )
                 config[f"mcp_servers.{server}"] = {
                     "command": sys.executable, "args": ["-c", bootstrap],
-                    "env": tool_env[server], "enabled": True,
+                    "env": env, "enabled": True,
                     "required": True, "default_tools_approval_mode": "approve", "enabled_tools": list(enabled),
                     "startup_timeout_sec": 30, "tool_timeout_sec": 25,
                 }

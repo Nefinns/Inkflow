@@ -48,17 +48,24 @@ def detectar_repeticiones(texto: ToolText, minimo: int = 3) -> list[dict[str, An
     return [{"palabra": w, "frecuencia": counts[w], "posiciones": p} for w, p in locations.items()]
 
 
-def buscar_menciones(parrafos: dict[str, str], entidades: list[str]) -> list[dict[str, Any]]:
+def buscar_menciones(parrafos: dict[str, str], entidades: list[str], *,
+                     max_por_entidad: int = 100) -> list[dict[str, Any]]:
     if len(entidades) > 20 or any(not 1 <= len(entity) <= 100 for entity in entidades):
         raise ValueError("Usa hasta 20 entidades de 1 a 100 caracteres.")
     output = []
     for entity in entidades:
         pattern = re.compile(rf"(?<!\w){re.escape(entity)}(?!\w)", re.I)
+        count = 0
         for paragraph_id, text in parrafos.items():
             for match in pattern.finditer(text):
                 output.append({"entidad": entity, "parrafo": paragraph_id, "inicio": match.start(), "fin": match.end()})
+                count += 1
                 if len(output) == 100:
                     return output
+                if count == max_por_entidad:
+                    break
+            if count == max_por_entidad:
+                break
     return output
 
 
