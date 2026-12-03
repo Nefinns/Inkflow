@@ -1,0 +1,3 @@
+# Plantilla de planificación. Requiere adaptar proveedor, persistencia, identidad y red
+# antes de activar recursos en Render.
+services: []

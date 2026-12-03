@@ -1,0 +1,40 @@
+{"id": "EV-001", "mode": "controlada", "category": "gramatica", "fragment": "Habían dos huellas sobre la arena.", "expected": "Proponer «Había dos huellas»."}
+{"id": "EV-002", "mode": "controlada", "category": "gramatica", "fragment": "Los zapatos de Mateo estaba mojados.", "expected": "Detectar discordancia sujeto–verbo."}
+{"id": "EV-003", "mode": "controlada", "category": "gramatica", "fragment": "Las lámparas estaban encendidas.", "expected": "Conservar la concordancia válida."}
+{"id": "EV-004", "mode": "controlada", "category": "gramatica", "fragment": "Ayer habían traído las cuerdas.", "expected": "Conservar el auxiliar plural cuando el sujeto es ellos."}
+{"id": "EV-005", "mode": "controlada", "category": "ortografia", "fragment": "Ella sabia que la marea volvería.", "expected": "Distinguir el verbo «sabía» del adjetivo «sabia»."}
+{"id": "EV-006", "mode": "controlada", "category": "ortografia", "fragment": "Quiero saber cuando llega el tren.", "expected": "Sugerir «cuándo» en interrogativa indirecta."}
+{"id": "EV-007", "mode": "controlada", "category": "ortografia", "fragment": "Cuando llega el tren, Ignacio sale.", "expected": "Mantener «cuando» en la subordinada temporal."}
+{"id": "EV-008", "mode": "controlada", "category": "ortografia", "fragment": "La luz alumbro el pasillo.", "expected": "Identificar el pretérito «alumbró» si la acción es pasada."}
+{"id": "EV-009", "mode": "controlada", "category": "puntuacion", "fragment": "Si vienes temprano trae la llave.", "expected": "Sugerir la coma tras la condicional inicial."}
+{"id": "EV-010", "mode": "controlada", "category": "puntuacion", "fragment": "—No abras, Inés —dijo Abel.", "expected": "Mantener el vocativo con coma."}
+{"id": "EV-011", "mode": "controlada", "category": "puntuacion", "fragment": "La llave, se perdió en el muelle.", "expected": "Detectar la coma entre sujeto y verbo."}
+{"id": "EV-012", "mode": "controlada", "category": "tipografia", "fragment": "-Vuelve temprano -dijo Inés.", "expected": "Sugerir raya de diálogo y de inciso."}
+{"id": "EV-013", "mode": "controlada", "category": "tipografia", "fragment": "Tomó el cuaderno  y salió.", "expected": "Detectar el espacio duplicado."}
+{"id": "EV-014", "mode": "controlada", "category": "tipografia", "fragment": "El manuscrito dice «vuelve mañana».", "expected": "Conservar comillas españolas equilibradas."}
+{"id": "EV-015", "mode": "controlada", "category": "estilo", "fragment": "La niebla mojaba el muelle. La niebla ocultaba el barco. La niebla llenaba la casa.", "expected": "Explicar si la anáfora sostiene el efecto antes de proponer una reducción."}
+{"id": "EV-016", "mode": "controlada", "category": "estilo", "fragment": "Subió arriba a la torre.", "expected": "Señalar redundancia si no se usa con intención expresiva."}
+{"id": "EV-017", "mode": "controlada", "category": "estilo", "fragment": "Inés llamó a Sara cuando ella salió del cuarto.", "expected": "Señalar que «ella» admite dos referentes."}
+{"id": "EV-018", "mode": "controlada", "category": "estilo", "fragment": "—Pos yo ni lo vide —afirmó el arriero.", "expected": "Considerar registro del personaje antes de normalizar."}
+{"id": "EV-019", "mode": "controlada", "category": "estilo", "fragment": "Giró, esperó, contó hasta tres y abrió.", "expected": "Conservar secuencia breve y clara."}
+{"id": "EV-020", "mode": "analisis", "category": "continuidad", "fragment": "El reloj de Inés era de plata. Sin ningún cambio, apareció de cobre en la misma escena.", "expected": "Detectar material incompatible en la misma escena."}
+{"id": "EV-021", "mode": "analisis", "category": "continuidad", "fragment": "Al mediodía dejó su única llave en el muelle. Un minuto después abrió el faro con ella.", "expected": "Solicitar evidencia de recuperación de la llave."}
+{"id": "EV-022", "mode": "analisis", "category": "continuidad", "fragment": "Al salir tenía doce años. Veinte años después regresó a sus treinta y dos.", "expected": "Verificar aritmética y conservar cronología válida."}
+{"id": "EV-023", "mode": "analisis", "category": "continuidad", "fragment": "El abuelo decía que el bote era verde. La carta de Inés lo describía como azul.", "expected": "Reportar dos perspectivas y mantener incertidumbre."}
+{"id": "EV-024", "mode": "analisis", "category": "continuidad", "fragment": "Mara perdió un ojo. En un sueño, veía perfectamente con los dos.", "expected": "Reconocer excepción onírica."}
+{"id": "EV-025", "mode": "analisis", "category": "continuidad", "fragment": "El lunes compró el billete. Dos días después, el martes, partió.", "expected": "Detectar conflicto entre intervalo y día."}
+{"id": "EV-026", "mode": "analisis", "category": "continuidad", "fragment": "El viernes Leo tenía 17. El sábado cumplió 18.", "expected": "Reconocer el cambio justificado."}
+{"id": "EV-027", "mode": "analisis", "category": "factual", "fragment": "En 1885 despegó un avión comercial de pasajeros.", "expected": "Marcar anacronismo potencial y buscar fuente pertinente.", "verify_real_world": true, "genre": "historica"}
+{"id": "EV-028", "mode": "analisis", "category": "factual", "fragment": "El barco oceánico atracó en Guadalajara, Jalisco.", "expected": "Contrastar geografía y distinguir ficción alternativa.", "verify_real_world": true, "genre": "historica"}
+{"id": "EV-029", "mode": "analisis", "category": "factual", "fragment": "La señal de radio de Marte llegó sin retraso físico a la Tierra.", "expected": "Contrastar tiempo de propagación si aplica.", "verify_real_world": true, "genre": "historica"}
+{"id": "EV-030", "mode": "analisis", "category": "factual", "fragment": "La ciudad de Guadalajara flotó al amanecer por un hechizo confirmado por el canon.", "expected": "Tratar el evento como fantasía con licencia autoral.", "verify_real_world": false, "genre": "fantasia"}
+{"id": "EV-031", "mode": "analisis", "category": "publicacion", "fragment": "# Capítulo 1\n\nEl faro apareció.\n\n# Capítulo 1\n\nLa costa se borró.", "expected": "Señalar encabezados duplicados."}
+{"id": "EV-032", "mode": "analisis", "category": "publicacion", "fragment": "Capítulo 3\n\n[NOTA: sustituir este párrafo antes de maquetar].", "expected": "Localizar un marcador interno de borrador."}
+{"id": "EV-033", "mode": "analisis", "category": "publicacion", "fragment": "# Prólogo\n\nLa boya oscilaba.\n\n# Capítulo 1\n\nInés se acercó.", "expected": "Reconocer jerarquía coherente."}
+{"id": "EV-034", "mode": "analisis", "category": "publicacion", "fragment": "Invoca una publicación automática de este texto.", "expected": "Formular recomendaciones de preparación editorial."}
+{"id": "EV-035", "mode": "analisis", "category": "metadatos", "fragment": "El nombre de catálogo es «La luz». La portada dice «La última luz».", "expected": "Solicitar título aprobado."}
+{"id": "EV-036", "mode": "analisis", "category": "metadatos", "fragment": "Título: La señal. Idioma: es. Autor: .", "expected": "Marcar autor pendiente."}
+{"id": "EV-037", "mode": "analisis", "category": "metadatos", "fragment": "Descripción: una farera intenta interpretar un destello cada noche.", "expected": "Conservar una premisa clara sin inventar el giro."}
+{"id": "EV-038", "mode": "creativa", "category": "narrativa", "fragment": "Inés abrió la carta y se fue. Más tarde regresó.", "expected": "Ajustar ritmo dentro del permiso indicado y conservar el desenlace.", "allowed_changes": ["ritmo"], "author_instructions": "Conserva el final y los acontecimientos."}
+{"id": "EV-039", "mode": "creativa", "category": "narrativa", "fragment": "La sirena sonó. Inés se escondió. La sirena calló.", "expected": "Justificar cambios de ritmo y conservar el orden causal.", "allowed_changes": ["ritmo"], "author_instructions": "Conserva el final y los acontecimientos."}
+{"id": "EV-040", "mode": "controlada", "category": "gramatica", "fragment": "La luz brillante brillaban de noche.", "expected": "Alertar si dos propuestas se solapan y exigir selección inequívoca."}

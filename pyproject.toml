@@ -1,0 +1,8 @@
+[project]
+name = "inkflow-studio"
+version = "0.1.0"
+requires-python = ">=3.12,<3.14"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["integration: integración opcional con modelo, proveedor o red reales"]

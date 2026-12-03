@@ -1,0 +1,11 @@
+{
+  "executed_at_utc": "2026-12-03T01:48:21.965781+00:00",
+  "fastapi_http": 200,
+  "streamlit_http": 200,
+  "openapi": "0.1.0",
+  "rag_ready": true,
+  "streamlit_creates_and_selects_project": true,
+  "multipart_upload": 201,
+  "streamlit_review_navigation": true,
+  "llm_inference_executed": false
+}

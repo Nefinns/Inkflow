@@ -1,0 +1,115 @@
+from contextlib import asynccontextmanager
+from typing import Annotated
+
+from fastapi import FastAPI, File, Form, Request, Response, UploadFile
+from fastapi.responses import JSONResponse
+
+from .config import Settings
+from .exporters import export
+from .schemas import AnalysisIn, ApprovalIn, ProjectIn, RewriteIn
+from .service import Conflict, Service, Unavailable
+
+
+def create_app(service: Service | None = None) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(app):
+        app.state.inkflow = service or Service(Settings())
+        try:
+            yield
+        finally:
+            if service is None:
+                app.state.inkflow.close()
+
+    api = FastAPI(title="InkFlow Studio", version="0.1.0", lifespan=lifespan)
+
+    def svc(request: Request) -> Service:
+        return request.app.state.inkflow
+
+    async def handle_error(_request, exc):
+        codes = {KeyError: 404, Conflict: 409, Unavailable: 503, PermissionError: 409, ValueError: 422}
+        return JSONResponse(status_code=codes[type(exc)], content={"detail": str(exc).strip("'")})
+
+    for error in (KeyError, Conflict, Unavailable, PermissionError, ValueError):
+        api.add_exception_handler(error, handle_error)
+
+    @api.get("/health")
+    def health(request: Request, diagnose: bool = False):
+        return svc(request).status(diagnose)
+
+    @api.get("/projects")
+    def projects(request: Request):
+        return svc(request).repo.projects()
+
+    @api.post("/projects", status_code=201)
+    def create_project(request: Request, project: ProjectIn):
+        return svc(request).repo.create_project(project.model_dump())
+
+    @api.get("/projects/{project_id}/manuscripts")
+    def manuscripts(request: Request, project_id: str):
+        return svc(request).repo.manuscripts(project_id)
+
+    @api.post("/manuscripts", status_code=201)
+    def upload(request: Request, file: Annotated[UploadFile, File()],
+               project_id: Annotated[str, Form()], title: Annotated[str, Form(min_length=1, max_length=200)],
+               language: Annotated[str, Form(pattern=r"^[a-z]{2,3}(-[A-Za-z]{2,8})?$")] = "es",
+               keep_original: Annotated[bool, Form()] = False):
+        s = svc(request)
+        try:
+            data = file.file.read(s.settings.upload_bytes + 1)
+            return s.load(project_id, title, language, file.filename or "", data, keep_original)
+        finally:
+            file.file.close()
+
+    @api.get("/manuscripts/{manuscript_id}/versions")
+    def versions(request: Request, manuscript_id: str):
+        return svc(request).repo.versions(manuscript_id)
+
+    @api.get("/versions/{version_id}")
+    def version(request: Request, version_id: str):
+        return svc(request).repo.version(version_id)
+
+    @api.get("/versions/{version_id}/analyses")
+    def analyses(request: Request, version_id: str):
+        return svc(request).repo.analyses(version_id)
+
+    @api.post("/analyses", status_code=201)
+    def start(request: Request, analysis: AnalysisIn):
+        return svc(request).start(analysis)
+
+    @api.get("/analyses/{analysis_id}")
+    def state(request: Request, analysis_id: str):
+        return svc(request).analysis(analysis_id)
+
+    @api.post("/analyses/{analysis_id}/approval")
+    def approve(request: Request, analysis_id: str, decision: ApprovalIn):
+        return svc(request).resume(analysis_id, decision)
+
+    @api.post("/analyses/{analysis_id}/rewrite")
+    def rewrite(request: Request, analysis_id: str, decision: RewriteIn):
+        return svc(request).resume(analysis_id, decision)
+
+    @api.post("/analyses/{analysis_id}/recover")
+    def recover(request: Request, analysis_id: str):
+        return svc(request).recover(analysis_id)
+
+    @api.get("/analyses/{analysis_id}/metrics")
+    def metrics(request: Request, analysis_id: str):
+        svc(request).analysis(analysis_id)
+        return svc(request).repo.metrics(analysis_id)
+
+    @api.get("/analyses/{analysis_id}/export")
+    def download(request: Request, analysis_id: str, type: str, format: str):
+        s = svc(request)
+        state = s.analysis(analysis_id)
+        runs = s.repo.metrics(analysis_id) if type == "evidencia" else []
+        content, filename, mimetype = export(state, type, format, runs)
+        return Response(content, media_type=mimetype, headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+    @api.get("/projects/{project_id}/canon")
+    def canon(request: Request, project_id: str):
+        return svc(request).repo.canon(project_id)
+
+    return api
+
+
+app = create_app()
