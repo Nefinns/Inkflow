@@ -37,7 +37,7 @@ class TestProvider:
             data = {"summary": "Resultado de prueba", "observations": [], "canon": []}
             if role == "editor":
                 data["observations"] = [{
-                    "category": "gramatica", "paragraph_id": "P-0002", "description": "Concordancia impersonal",
+                    "category": "gramatica", "catalog_field": None, "paragraph_id": "P-0002", "description": "Concordancia impersonal",
                     "explanation": "El verbo haber impersonal va en singular.", "severity": "media",
                     "original": "Habían", "replacement": "Había", "start": 0, "evidence_ids": ["CITA_INEXISTENTE"],
                 }]

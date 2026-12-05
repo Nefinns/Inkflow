@@ -1,3 +1,4 @@
+import json
 from contextlib import asynccontextmanager
 from typing import Annotated
 
@@ -6,7 +7,8 @@ from fastapi.responses import JSONResponse
 
 from .config import Settings
 from .exporters import export
-from .schemas import AnalysisIn, ApprovalIn, CanonApprovalIn, ManualProposalIn, ProjectIn, RewriteIn
+from .corrections import OverlapError
+from .schemas import AnalysisIn, ApprovalIn, CanonApprovalIn, ManualProposalIn, ProjectIn, ProjectMetadataIn, RewriteIn
 from .usage import usage_summary
 from .service import Conflict, Service, Unavailable
 from .tools import calcular_estadisticas
@@ -29,10 +31,10 @@ def create_app(service: Service | None = None) -> FastAPI:
         return request.app.state.inkflow
 
     async def handle_error(_request, exc):
-        codes = {KeyError: 404, Conflict: 409, Unavailable: 503, PermissionError: 409, ValueError: 422}
+        codes = {KeyError: 404, Conflict: 409, Unavailable: 503, PermissionError: 409, ValueError: 422, OverlapError: 422}
         return JSONResponse(status_code=codes[type(exc)], content={"detail": str(exc).strip("'")})
 
-    for error in (KeyError, Conflict, Unavailable, PermissionError, ValueError):
+    for error in (KeyError, Conflict, Unavailable, PermissionError, ValueError, OverlapError):
         api.add_exception_handler(error, handle_error)
 
     @api.get("/health")
@@ -50,6 +52,10 @@ def create_app(service: Service | None = None) -> FastAPI:
     @api.post("/projects", status_code=201)
     def create_project(request: Request, project: ProjectIn):
         return svc(request).repo.create_project(project.model_dump())
+
+    @api.patch("/projects/{project_id}/metadata")
+    def project_metadata(request: Request, project_id: str, metadata: ProjectMetadataIn):
+        return svc(request).repo.update_project_metadata(project_id, metadata.model_dump())
 
     @api.get("/projects/{project_id}/manuscripts")
     def manuscripts(request: Request, project_id: str):
@@ -109,6 +115,10 @@ def create_app(service: Service | None = None) -> FastAPI:
             response.status_code = 202
         return svc(request).resume(analysis_id, decision, background=background)
 
+    @api.post("/analyses/{analysis_id}/validate-corrections")
+    def validate_corrections(request: Request, analysis_id: str, selection: ApprovalIn, bulk: bool = False):
+        return svc(request).validate_control(analysis_id, selection, bulk=bulk)
+
     @api.post("/analyses/{analysis_id}/manual-proposals")
     def manual_proposal(request: Request, analysis_id: str, proposal: ManualProposalIn):
         return svc(request).add_manual_proposal(analysis_id, proposal)
@@ -149,7 +159,9 @@ def create_app(service: Service | None = None) -> FastAPI:
     def download_draft(request: Request, analysis_id: str, selection: ApprovalIn, format: str = "docx"):
         state = svc(request).draft_control(analysis_id, selection)
         content, filename, mimetype = export(state, "borrador-controlado", format, [])
-        return Response(content, media_type=mimetype, headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+        headers = {"Content-Disposition": f'attachment; filename="{filename}"',
+                   "X-InkFlow-Skipped-Overlaps": json.dumps(state["skipped_overlaps"], ensure_ascii=True)}
+        return Response(content, media_type=mimetype, headers=headers)
 
     @api.post("/analyses/{analysis_id}/creative-draft")
     def download_creative_draft(request: Request, analysis_id: str, selection: ApprovalIn):

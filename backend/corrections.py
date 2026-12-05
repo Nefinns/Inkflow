@@ -38,7 +38,7 @@ def matching_ranges(text: str, original: str) -> list[tuple[int, int]]:
 def locate(proposal: dict, paragraphs: dict[str, str], *, position: int | None = None) -> tuple[int, int] | None:
     text = paragraphs.get(proposal["paragraph_id"])
     original, replacement = proposal["original"], proposal["replacement"]
-    if text is None or original is None or replacement is None or original == replacement:
+    if proposal.get("catalog_field") or text is None or original is None or replacement is None or original == replacement:
         return None
     start = proposal["start"] if position is None else position
     if start is not None and 0 <= start <= len(text) and text[start:start + len(original)] == original:
@@ -51,21 +51,36 @@ def locate(proposal: dict, paragraphs: dict[str, str], *, position: int | None =
     return matches[0] if len(matches) == 1 else None
 
 
-def catalog_target(proposal: dict, source_title: str | None) -> str | None:
-    title = proposal.get("replacement")
-    if (source_title and proposal.get("category") == "publicacion" and proposal.get("original") == source_title
-            and isinstance(title, str) and title.strip() and len(title) <= 200 and title != source_title):
-        return title
+CATALOG_LIMITS = {"title": 200, "author": 200, "description": 3000}
+
+
+def catalog_target(proposal: dict, source: dict | str | None) -> tuple[str, str] | None:
+    if proposal.get("category") != "publicacion":
+        return None
+    metadata = source if isinstance(source, dict) else {"title": source}
+    old, new = proposal.get("original"), proposal.get("replacement")
+    explicit = proposal.get("catalog_field")
+    fields = [field for field in CATALOG_LIMITS if field in metadata and metadata[field] == old
+              and old is not None and (explicit == field or (explicit is None and bool(old)))]
+    if len(fields) != 1 or not isinstance(new, str) or old == new:
+        return None
+    field = fields[0]
+    if len(new) <= CATALOG_LIMITS[field] and (field == "description" or new.strip()):
+        return field, new
     return None
 
 
+class OverlapError(ValueError):
+    pass
+
+
 def prepare_patches(rows: list[dict], proposals: list[dict], decisions: list[dict],
-                    source_title: str | None = None) -> list[dict]:
+                    source: dict | str | None = None, *, skipped_overlaps: list[str] | None = None) -> list[dict]:
     by_id = {proposal["id"]: proposal for proposal in proposals}
     paragraphs = {row["id"]: row["text"] for row in rows}
-    selected: dict[str, list[tuple[int, int, str]]] = {}
+    selected: dict[str, list[tuple[int, int, str, str]]] = {}
     used = set()
-    chosen_title = None
+    chosen_metadata = {}
     for decision in decisions:
         proposal_id = decision["proposal_id"]
         if proposal_id not in by_id or proposal_id in used:
@@ -73,15 +88,19 @@ def prepare_patches(rows: list[dict], proposals: list[dict], decisions: list[dic
         used.add(proposal_id)
         proposal = by_id[proposal_id]
         if decision["action"] == "catalogo":
-            target = catalog_target(proposal, source_title)
-            if not target or decision.get("anchor") != source_title or decision.get("replacement") != target:
-                raise ValueError("La propuesta no corresponde al título de catálogo de este manuscrito.")
-            if chosen_title is not None and chosen_title != target:
-                raise ValueError("Elige un solo título para el catálogo.")
-            chosen_title = target
+            target = catalog_target(proposal, source)
+            field = decision.get("catalog_field") or "title"
+            if (target != (field, decision.get("replacement"))
+                    or decision.get("anchor") != proposal.get("original")):
+                raise ValueError("La propuesta no corresponde a ese campo del catálogo.")
+            if field in chosen_metadata and chosen_metadata[field] != target[1]:
+                raise ValueError("Elige una sola corrección por campo del catálogo.")
+            chosen_metadata[field] = target[1]
             continue
         if decision["action"] in {"rechazar", "revisada"}:
             continue
+        if proposal.get("catalog_field"):
+            raise ValueError("Esta propuesta se aplica al catálogo.")
         replacement = proposal["replacement"]
         if decision["action"] == "editar":
             replacement = decision["replacement"]
@@ -103,15 +122,21 @@ def prepare_patches(rows: list[dict], proposals: list[dict], decisions: list[dic
         if location is None:
             raise ValueError(f"No hay una ubicación inequívoca para la propuesta {proposal_id}.")
         start, end = location
-        selected.setdefault(proposal["paragraph_id"], []).append((start, end, replacement))
+        paragraph_id = proposal["paragraph_id"]
+        edits = selected.setdefault(paragraph_id, [])
+        for other_start, other_end, _, other_id in edits:
+            if start == other_start or (start < other_end and other_start < end):
+                if skipped_overlaps is None:
+                    raise OverlapError(f"Las correcciones solapadas {other_id} y {proposal_id} afectan al párrafo {paragraph_id}. Elige una.")
+                skipped_overlaps.append(proposal_id)
+                break
+        else:
+            edits.append((start, end, replacement, proposal_id))
     result = []
     for row in rows:
         text = row["text"]
         edits = sorted(selected.get(row["id"], []))
-        for (start, end, _), (next_start, _, _) in zip(edits, edits[1:]):
-            if next_start < end or next_start == start:
-                raise ValueError("Hay correcciones solapadas. Elige una de ellas antes de continuar.")
-        for start, end, replacement in reversed(edits):
+        for start, end, replacement, _ in reversed(edits):
             text = text[:start] + replacement + text[end:]
         result.append({**row, "text": text})
     return result

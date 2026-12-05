@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS editorial_decision (
   analysis_id TEXT NOT NULL REFERENCES analysis(id), proposal_id TEXT NOT NULL,
   action TEXT NOT NULL CHECK(action IN ('catalogo','revisada')),
   original TEXT, replacement TEXT, applied INTEGER NOT NULL DEFAULT 0,
+  catalog_field TEXT NOT NULL DEFAULT 'title',
   PRIMARY KEY(analysis_id,proposal_id)
 );
 CREATE TABLE IF NOT EXISTS approval (

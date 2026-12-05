@@ -21,6 +21,16 @@ class ProjectIn(Schema):
     description: str = Field(default="", max_length=3000)
 
 
+class ProjectMetadataIn(Schema):
+    author: Short
+    description: str = Field(max_length=3000)
+    expected_author: Short
+    expected_description: str = Field(max_length=3000)
+
+
+CatalogField = Literal["title", "author", "description"]
+
+
 class Paragraph(Schema):
     id: str
     text: str
@@ -34,6 +44,7 @@ class AnalysisIn(Schema):
     mode: Mode = "analisis"
     verify_real_world: bool = False
     allow_creative_prefix: bool = False
+    auto_rewrite: bool = False
     creative_level: Literal["ligera", "moderada", "profunda"] = "ligera"
     allowed_changes: list[Change] = Field(default_factory=list, max_length=8)
     author_instructions: str = Field(default="", max_length=3000)
@@ -42,9 +53,10 @@ class AnalysisIn(Schema):
 class Decision(Schema):
     proposal_id: str
     action: Literal["aprobar", "rechazar", "editar", "catalogo", "revisada"]
+    catalog_field: CatalogField | None = None
     replacement: str | None = Field(default=None, max_length=3000)
     position: int | None = Field(default=None, ge=0)
-    anchor: str | None = Field(default=None, min_length=1, max_length=5000)
+    anchor: str | None = Field(default=None, max_length=5000)
 
 
 class ManualProposalIn(Schema):
@@ -81,6 +93,7 @@ class Plan(Schema):
 
 class Observation(Schema):
     category: Category
+    catalog_field: CatalogField | None
     paragraph_id: str | None
     description: Explanation
     explanation: Explanation

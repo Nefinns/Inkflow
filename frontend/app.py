@@ -1,4 +1,5 @@
 """Interfaz local de InkFlow Studio."""
+import json
 import re
 from datetime import datetime, timezone
 from html import escape
@@ -90,6 +91,28 @@ def chapters_of(rows):
     return chapters
 
 
+CATALOG_LABELS = {"title": "Título de catálogo", "author": "Autor", "description": "Sinopsis"}
+
+
+def project_metadata_form(project):
+    with st.expander("Editar autor y sinopsis"):
+        with st.form(f"metadata-{project['id']}"):
+            author = st.text_input("Autor de la obra", value=project["author"], max_chars=200)
+            synopsis = st.text_area("Sinopsis de la obra", value=project["description"], max_chars=3000)
+            if st.form_submit_button("Guardar datos de la obra"):
+                try:
+                    update("PATCH", f"/projects/{project['id']}/metadata", json={
+                        "author": author, "description": synopsis, "expected_author": project["author"],
+                        "expected_description": project["description"]})
+                except APIError as error:
+                    st.error(str(error))
+                else:
+                    st.session_state["metadata-saved"] = project["id"]
+                    st.rerun()
+        if st.session_state.pop("metadata-saved", None) == project["id"]:
+            st.success("Datos de la obra guardados.")
+
+
 def works(project, health, projects):
     st.title("Mis obras")
     with st.expander("Nueva obra", expanded=project is None):
@@ -97,7 +120,7 @@ def works(project, health, projects):
             title = st.text_input("Título", max_chars=200)
             author = st.text_input("Autor", max_chars=200)
             genre = st.selectbox("Género", list(GENRES))
-            description = st.text_area("Descripción", max_chars=3000)
+            description = st.text_area("Sinopsis", max_chars=3000)
             if st.form_submit_button("Crear obra", type="primary"):
                 result = update("POST", "/projects", json={"title": title, "author": author,
                     "genre": GENRES[genre], "description": description})
@@ -117,6 +140,7 @@ def works(project, health, projects):
                 st.session_state.next_project = entry["id"]
                 st.rerun()
     st.subheader(project["title"])
+    project_metadata_form(project)
     cols = st.columns(2)
     with cols[0]:
         st.caption(f"PDF digital, DOCX, TXT o MD · Hasta {health['max_upload_bytes'] // 1024**2} MB y "
@@ -193,11 +217,14 @@ def new_analysis(version, health, mode):
             instructions = st.text_area("Instrucciones editoriales", max_chars=3000)
             consent = st.checkbox("Autorizo enviar el texto a Codex para este análisis")
             action = f"Continuar con las primeras {limit:,} palabras" if over_limit else "Analizar manuscrito"
-            if st.form_submit_button(action, type="primary"):
+            start_analysis = st.form_submit_button(action, type="primary")
+            auto_rewrite = mode == "creativa" and st.form_submit_button("Generar corrección automática")
+            if start_analysis or auto_rewrite:
                 if not consent:
                     st.warning("Autoriza el envío del texto para iniciar el análisis.")
                     return
                 result = update("POST", "/analyses", params={"background": True}, json={"source_version_id": version, "mode": mode, "model": model,
+                                "auto_rewrite": auto_rewrite,
                                 "verify_real_world": verify, "allow_creative_prefix": over_limit, "creative_level": level, "allowed_changes": allowed,
                                 "author_instructions": instructions})
                 st.session_state[f"studio-run-{version}-{mode}"] = result["analysis_id"]
@@ -390,14 +417,14 @@ def observation_view(state):
             source_links(state, observation["evidence_ids"])
         if recorded:
             st.caption("Decisión · " + {"aprobar": "Aceptada", "rechazar": "Rechazada", "editar": "Editada",
-                                      "catalogo": "Título de catálogo aceptado", "revisada": "Revisada sin cambio"}[recorded["action"]])
+                                      "catalogo": "Cambio de catálogo aceptado", "revisada": "Revisada sin cambio"}[recorded["action"]])
         if state.get("phase") == "decisiones" and not state.get("recoverable"):
-            catalog_title = state["source"]["title"] if selected in state.get("catalog_proposals", []) else None
+            catalog_field = state.get("catalog_fields", {}).get(selected)
             if observation["category"] == "publicacion" and not locations:
                 if any(row.get("heading") and row["text"] == observation.get("replacement") for row in rows):
                     st.info("El encabezado del manuscrito ya coincide con la propuesta.")
                 st.caption(f"Título actual en el catálogo · {state.get('catalog_title', state['source']['title'])}")
-            correction_actions(token, observation, paragraph, decisions, recorded, locations, catalog_title)
+            correction_actions(state, observation, paragraph, decisions, recorded, locations, catalog_field)
 
 
 def source_links(state, ids):
@@ -408,7 +435,14 @@ def source_links(state, ids):
                 st.caption(f"Revisión {ref['revision']}")
 
 
-def correction_actions(token, observation, paragraph, decisions, recorded, locations, catalog_title):
+def validate_decisions(state, decisions, *, bulk=False):
+    return request("POST", f"/analyses/{state['analysis_id']}/validate-corrections", params={"bulk": bulk},
+                   json={"phase": "decisiones", "approve": True, "approval_hash": state["approval_hash"],
+                         "decisions": list(decisions.values())})
+
+
+def correction_actions(state, observation, paragraph, decisions, recorded, locations, catalog_field):
+    token = state["analysis_id"]
     selected = observation["id"]
     positions = {span["start"]: span for span in locations}
     position = next(iter(positions)) if len(positions) == 1 else None
@@ -421,7 +455,7 @@ def correction_actions(token, observation, paragraph, decisions, recorded, locat
                                     f"Carácter {point} · {paragraph[max(0, point-15):positions[point]['end']+15]}",
                                 key=f"position-{token}-{selected}")
     can_edit = position is not None
-    can_anchor = not locations and bool(paragraph)
+    can_anchor = not locations and bool(paragraph) and not observation.get("catalog_field")
     if not can_edit:
         if len(positions) > 1:
             st.caption("Elige la aparición exacta para aplicar el cambio.")
@@ -429,19 +463,17 @@ def correction_actions(token, observation, paragraph, decisions, recorded, locat
             st.caption("Esta consulta no trae un reemplazo validado. Puedes escribir y aceptar tu propia corrección.")
         elif can_anchor:
             st.caption("La cita no coincide con el manuscrito. Indica el fragmento exacto para aceptar tu corrección.")
-        elif paragraph is None:
+        elif paragraph is None and not catalog_field:
             st.caption("La observación carece de un párrafo de destino. Para editar el texto, elige el párrafo en Agregar corrección manual.")
-    if catalog_title and st.button("Aceptar título de catálogo", key=f"catalog-{token}-{selected}",
-                             help="Se guardará al confirmar el resultado final."):
-        decisions[selected] = {"proposal_id": selected, "action": "catalogo",
-                               "anchor": catalog_title, "replacement": observation["replacement"]}
-        st.rerun()
+    catalog_clicked = catalog_field and st.button(f"Aceptar {CATALOG_LABELS[catalog_field].lower()}",
+                                                   key=f"catalog-{token}-{selected}",
+                                                   help="Se guardará al confirmar el resultado final.")
     if not can_edit and st.button("Marcar como revisada sin cambio", key=f"note-{token}-{selected}"):
         decisions[selected] = {"proposal_id": selected, "action": "revisada"}
         st.rerun()
     accept, reject, edit = st.columns([1, 1, 1.35], gap="small")
     approve = False
-    if not can_anchor and (locations or not catalog_title):
+    if not can_anchor and (locations or not catalog_field):
         with accept.container(key=f"studio_accept_{token}"):
             approve = st.button("Aceptar", key=f"accept-{token}-{selected}", disabled=not can_edit, width="stretch")
     with reject.container(key=f"studio_reject_{token}"):
@@ -463,11 +495,20 @@ def correction_actions(token, observation, paragraph, decisions, recorded, locat
                                or paragraph.find(anchor, paragraph.find(anchor) + 1) >= 0):
         st.error("Copia un fragmento que aparezca una sola vez en este párrafo.")
         return
-    if approve or decline or save:
+    if catalog_clicked or approve or decline or save:
         action = "aprobar" if approve else "rechazar" if decline else "editar"
-        decisions[selected] = {"proposal_id": selected, "action": action,
-                               "replacement": edited if save else None, "position": position,
-                               "anchor": anchor if save and can_anchor else None}
+        decision = {"proposal_id": selected, "action": action, "replacement": edited if save else None,
+                    "position": position, "anchor": anchor if save and can_anchor else None}
+        if catalog_clicked:
+            decision.update(action="catalogo", catalog_field=catalog_field, anchor=observation["original"],
+                            replacement=observation["replacement"])
+        if not decline:
+            try:
+                validate_decisions(state, {**decisions, selected: decision})
+            except APIError as error:
+                st.error(str(error))
+                return
+        decisions[selected] = decision
         st.rerun()
 
 
@@ -505,9 +546,19 @@ def selection_download(token, endpoint, selection, label):
             st.error(str(error))
         else:
             filename = response.headers["Content-Disposition"].split('filename="', 1)[1].rstrip('"')
-            st.session_state[key] = (selection, response.content, filename)
+            skipped = json.loads(response.headers.get("X-InkFlow-Skipped-Overlaps", "[]"))
+            st.session_state[key] = (selection, response.content, filename, skipped)
     draft = st.session_state.get(key)
     if draft and draft[0] == selection:
+        skipped = draft[3] if len(draft) > 3 else []
+        if skipped:
+            st.warning("El borrador conserva la primera corrección de cada conflicto. Omitidas por solapamiento · "
+                       + ", ".join(skipped))
+            if st.button("Dejar las omitidas pendientes", key=key + "-resolve"):
+                decisions = st.session_state[f"decisions-{token}"]
+                for proposal_id in skipped:
+                    decisions.pop(proposal_id, None)
+                st.rerun()
         st.download_button("Descargar " + label, draft[1], draft[2],
                            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document", key=key + "-file")
 
@@ -537,11 +588,20 @@ def approval_workflow(state):
                 st.caption("Incluye los cambios que elegiste. Puedes seguir revisando después de descargarlo.")
                 selection_download(token, "draft", selection, "borrador DOCX")
         with st.popover("Otras acciones"):
-            if not state.get("manual_origin") and st.button("Aprobar todas las aplicables"):
-                for row in state.get("observations", []):
-                    if len(state.get("correction_locations", {}).get(row["id"], [])) == 1:
-                        decisions.setdefault(row["id"], {"proposal_id": row["id"], "action": "aprobar", "replacement": None})
-                st.rerun()
+            message = st.session_state.pop(f"bulk-result-{token}", None)
+            if message:
+                st.info(message)
+            if st.button("Aprobar todas las aplicables sin solapamiento"):
+                try:
+                    result = validate_decisions(state, decisions, bulk=True)
+                except APIError as error:
+                    st.error(str(error))
+                else:
+                    decisions.update((item["proposal_id"], item) for item in result["added"])
+                    st.session_state[f"bulk-result-{token}"] = (
+                        f"Aprobadas {len(result['added'])}. Pendientes por solapamiento {len(result['skipped'])}."
+                    )
+                    st.rerun()
             cancel = st.button("Cancelar revisión")
         if preview or cancel:
             try:
@@ -560,7 +620,7 @@ def approval_workflow(state):
         if options["author_instructions"]:
             st.text(options["author_instructions"])
         a, b = st.columns(2)
-        approve = a.button("Autorizar reescritura", type="primary")
+        approve = a.button("Generar texto corregido con IA", type="primary")
         reject = b.button("Cancelar reescritura")
         if approve or reject:
             update("POST", base + "/rewrite", params={"background": True}, json={**body, "approve": approve})
@@ -570,7 +630,8 @@ def approval_workflow(state):
         included = None
         for item in state.get("decisions", []):
             if item["action"] == "catalogo":
-                st.info(f"Título del catálogo al aprobar · {item['anchor']} → {item['replacement']}")
+                label = CATALOG_LABELS[item.get("catalog_field") or "title"]
+                st.info(f"{label} al aprobar · {item['anchor']} → {item['replacement']}")
         if state.get("candidate") and state.get("diff"):
             st.subheader("Vista previa")
             before, after = st.columns(2)
@@ -583,9 +644,14 @@ def approval_workflow(state):
             comments = {item["diff_id"]: item for item in state.get("report", {}).get("justifications", [])}
             changes = {item["id"]: item for item in state["diff"]}
             if creative:
-                st.caption("Conserva los grupos que quieras aplicar. Todos vienen incluidos y puedes quitar cualquiera.")
+                st.caption("Puedes guardar el texto completo en un paso o elegir los grupos que quieras conservar.")
+                slot = f"creative-selection-{token}"
+                all_groups, manual = st.columns(2)
+                all_groups.button("Seleccionar todos los cambios", on_click=move_widget, args=(slot, list(changes)),
+                                  key=f"creative-all-{token}")
+                manual.button("Limpiar selección", on_click=move_widget, args=(slot, []), key=f"creative-none-{token}")
                 included = st.multiselect("Grupos de cambios que aceptas", list(changes), default=list(changes),
-                                          key=f"creative-selection-{token}")
+                                          key=slot)
                 selection_download(token, "creative-draft",
                                    {**body, "phase": phase, "approve": True, "creative_diff_ids": included},
                                    "DOCX de la selección")
@@ -613,15 +679,22 @@ def approval_workflow(state):
             canon = {item["id"]: f"{item['fact']['name']} · {item['fact']['attribute']} = {item['fact']['value']}"
                      for item in state.get("canon_candidates", [])}
             selected = st.multiselect("Hechos que deseas añadir a la biblia narrativa", canon, format_func=canon.get) if canon else []
-            a, b = st.columns(2)
-            approve = a.form_submit_button("Aprobar y guardar versión" if state["request"]["mode"] == "controlada" and state.get("diff")
-                                           else "Aprobar resultado", type="primary")
-            reject = b.form_submit_button("Rechazar resultado")
-            if approve or reject:
+            if creative:
+                a, b, c = st.columns(3)
+                approve_all = a.form_submit_button("Aprobar todo y guardar", type="primary")
+                approve = b.form_submit_button("Aprobar selección", disabled=not included and not canon)
+                reject = c.form_submit_button("Rechazar resultado")
+            else:
+                a, b = st.columns(2)
+                approve = a.form_submit_button("Aprobar y guardar versión" if state.get("diff") else "Aprobar resultado",
+                                               type="primary")
+                reject = b.form_submit_button("Rechazar resultado")
+                approve_all = False
+            if approve or approve_all or reject:
                 try:
                     update("POST", base + "/approval", params={"background": True},
-                           json={**body, "phase": phase, "approve": approve, "canon_ids": selected,
-                                 "creative_diff_ids": included})
+                           json={**body, "phase": phase, "approve": approve or approve_all, "canon_ids": selected,
+                                 "creative_diff_ids": None if approve_all else included})
                 except APIError as error:
                     st.error(str(error))
                 else:
@@ -655,7 +728,7 @@ def review(project, health):
             state = request("GET", f"/analyses/{selected}")
     title = state["source"]["title"] if state else project["title"]
     if state and state["status"] == "completed":
-        title = next((d["replacement"] for d in state.get("decisions", []) if d["action"] == "catalogo"), title)
+        title = next((d["replacement"] for d in state.get("decisions", []) if d["action"] == "catalogo" and d.get("catalog_field") in (None, "title")), title)
     status = STATUS.get(state["status"], state["status"]) if state else "Revisión editorial"
     title_block.html(
         '<div class="inkflow-breadcrumb">Mis obras › Revisión editorial</div>'
@@ -780,6 +853,7 @@ def bible(project, health):
 
 def publishing(project, health):
     st.title("Publicación")
+    project_metadata_form(project)
     state = select_run(project, health)
     if state is None:
         return

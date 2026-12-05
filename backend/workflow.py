@@ -7,7 +7,7 @@ from typing import TypedDict
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
-from .corrections import creative_selection, differences, locate, prepare_patches, stable_hash
+from .corrections import catalog_target, creative_selection, differences, locate, prepare_patches, stable_hash
 from .documents import number_rows, text_of, text_rows
 from .mcp_servers.client import call_server
 from .providers.base import LLMProvider, ProviderError
@@ -34,7 +34,10 @@ ROLE_PROMPTS = {
                   "Si se habilitó Wikimedia, verifica solo el hecho público más importante. Si buscas un artículo, consulta el resultado pertinente con consultar_referencia antes de afirmarlo. "
                   "Envía solo términos públicos breves, nunca citas del manuscrito ni datos personales. "
                   "Usa evidence_ids WIKI- seguido del identificador numérico de página de la referencia consultada."),
-    "editorial": ("Llama a validar_estructura sin enviar el texto y a validar_metadatos. Revisa preparación "
+    "editorial": ("Para corregir título, autor o sinopsis usa catalog_field title, author o description, respectivamente. "
+                  "Incluye el valor original completo tal como aparece en los metadatos y el reemplazo completo. "
+                  "No inventes un nombre de autor ni atribuyas la obra a otra persona. Usa null para catalog_field en "
+                  "sugerencias sobre el manuscrito. Llama a validar_estructura sin enviar el texto y a validar_metadatos. Revisa preparación "
                   "editorial y metadatos. Da hasta {publishing} observaciones breves y cita solo IDs de la evidencia RAG. "
                   "Incluye canon vacío."),
 }
@@ -230,6 +233,8 @@ def compile_graph(repository: Repository, provider: LLMProvider, rag: RagIndex, 
             if role == "narrativo" and state["request"]["verify_real_world"]:
                 tools["wikimedia"] = ("buscar_referencias", "consultar_referencia")
             instructions = ROLE_PROMPTS[role].format(**limits)
+            if role in {"editor", "narrativo"}:
+                instructions += " Devuelve catalog_field como null para cada observación."
             if role == "narrativo" and state["cycle"] and state.get("references"):
                 role_context = {**role_context, "prior_references": state["references"]}
                 instructions += (" Reutiliza la referencia identificada cuando ya sustente el hecho. "
@@ -347,7 +352,8 @@ def compile_graph(repository: Repository, provider: LLMProvider, rag: RagIndex, 
     def final_pending(state: State):
         return pending(state, "final", [state["source"]["content_hash"], state.get("candidate"),
                                        state.get("report"), state.get("diff"), state["canon_candidates"],
-                                       state.get("supervisor"), state.get("decisions")])
+                                       state.get("supervisor"), state.get("decisions"),
+                                       state["request"].get("auto_rewrite")])
 
     def cancel(state: State, phase: str):
         repository.decision(state["analysis_id"], phase, state["approval_hash"], False)
@@ -358,15 +364,16 @@ def compile_graph(repository: Repository, provider: LLMProvider, rag: RagIndex, 
         decision = interrupt({"phase": "decisiones", "approval_hash": state["approval_hash"]})
         if not decision["approve"]:
             return cancel(state, "decisiones")
-        candidate = prepare_patches(state["source"]["paragraphs"], state["observations"], decision["decisions"], state["source"]["title"])
+        candidate = prepare_patches(state["source"]["paragraphs"], state["observations"], decision["decisions"], state["source"])
         repository.decision(state["analysis_id"], "decisiones", state["approval_hash"], True, decision["decisions"])
         return {"status": "running", "phase": None, "decisions": decision["decisions"], "candidate": candidate,
                 "diff": differences(state["source"]["paragraphs"], candidate)}
 
     def creative_gate(state: State):
-        decision = interrupt({"phase": "creativa", "approval_hash": state["approval_hash"]})
-        if not decision["approve"]:
-            return cancel(state, "creativa")
+        if not state["request"].get("auto_rewrite"):
+            decision = interrupt({"phase": "creativa", "approval_hash": state["approval_hash"]})
+            if not decision["approve"]:
+                return cancel(state, "creativa")
         repository.decision(state["analysis_id"], "creativa", state["approval_hash"], True)
         return {"status": "running", "phase": None}
 
@@ -375,7 +382,9 @@ def compile_graph(repository: Repository, provider: LLMProvider, rag: RagIndex, 
         rows, remainder, joins_paragraph = scoped_rows(state)
         sources = state.get("references", [])
         context = {"text": text_of(rows, markdown=True), "scope": request,
-                   "observations": state["observations"], "references": sources,
+                   "observations": [item for item in state["observations"]
+                                    if not item.get("catalog_field") and not catalog_target(item, state["source"])],
+                   "references": sources,
                    "repair_feedback": state["supervisor"]["feedback"]}
         candidate, diff, report = [], [], {}
         draft = state.get("creative_draft") or {}

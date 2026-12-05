@@ -9,7 +9,7 @@ from langgraph.graph import START
 from langgraph.types import Command
 
 from .config import Settings
-from .corrections import catalog_target, creative_selection, creative_source_links, locate, matching_ranges, prepare_patches, stable_hash
+from .corrections import OverlapError, catalog_target, creative_selection, creative_source_links, locate, matching_ranges, prepare_patches, stable_hash
 from .documents import read_document, text_of
 from .providers.base import LLMProvider
 from .providers.codex import CodexProvider
@@ -81,6 +81,8 @@ class Service:
         return self.repo.import_manuscript(project_id, title, language, filename, data if keep_original else None, rows, warnings)
 
     def _initial_state(self, request: AnalysisIn, *, background: bool) -> dict:
+        if request.auto_rewrite and request.mode != "creativa":
+            raise ValueError("La corrección automática requiere edición creativa.")
         source = self.repo.version(request.source_version_id)
         creative_prefix = None
         if request.mode == "creativa":
@@ -170,17 +172,23 @@ class Service:
             for item in state.get("observations", []):
                 text = paragraphs.get(item["paragraph_id"])
                 original = item["original"]
-                if text is not None and original is not None and item["replacement"] is not None and original != item["replacement"]:
+                if (not item.get("catalog_field") and text is not None and original is not None
+                        and item["replacement"] is not None and original != item["replacement"]):
                     found = locate(item, paragraphs)
                     matches = [found] if found is not None else matching_ranges(text, original)
                     locations[item["id"]] = [{"start": start, "end": end, "text": text[start:end]}
                                              for start, end in matches]
             state["correction_locations"] = locations
             if any(item["category"] == "publicacion" for item in state.get("observations", [])):
-                title = self.repo.manuscript_title(state["source"]["manuscript_id"])
-                state["catalog_title"] = title
-                state["catalog_proposals"] = [item["id"] for item in state["observations"]
-                                              if title == state["source"]["title"] and catalog_target(item, title)]
+                current = self.repo.version(state["source"]["id"])
+                state["catalog_title"] = current["title"]
+                fields = {}
+                for item in state["observations"]:
+                    target = catalog_target(item, state["source"])
+                    if target and current[target[0]] == item["original"]:
+                        fields[item["id"]] = target[0]
+                state["catalog_fields"] = fields
+                state["catalog_proposals"] = [key for key, field in fields.items() if field == "title"]
         if state["request"]["mode"] == "controlada" and (state.get("phase") == "final" or state["status"] == "completed"):
             decided = {item["proposal_id"] for item in state.get("decisions", [])}
             state["continue_available"] = state.get("phase") == "final" or any(
@@ -300,17 +308,45 @@ class Service:
         approval_id = self.repo.authorize_canon_review(state, facts)
         return self.repo.save_canon(state["source"]["project_id"], facts, approval_id)
 
-    def draft_control(self, analysis_id: str, selection: ApprovalIn) -> dict:
+    def _control_selection(self, analysis_id: str, selection: ApprovalIn) -> dict:
         state = self.analysis(analysis_id)
         if (state["request"]["mode"] != "controlada" or selection.phase != "decisiones" or not selection.approve
                 or state.get("phase") != selection.phase or state.get("background_active")
                 or selection.approval_hash != state.get("approval_hash")):
             raise Conflict("La selección de correcciones ya no corresponde a esta revisión.")
+        return state
+
+    def validate_control(self, analysis_id: str, selection: ApprovalIn, *, bulk=False) -> dict:
+        state = self._control_selection(analysis_id, selection)
+        rows, observations = state["source"]["paragraphs"], state["observations"]
+        decisions = [decision.model_dump() for decision in selection.decisions]
+        prepare_patches(rows, observations, decisions, state["source"])
+        added, skipped = [], []
+        if bulk:
+            decided = {decision["proposal_id"] for decision in decisions}
+            for item in observations:
+                key = item["id"]
+                positions = state["correction_locations"].get(key, [])
+                if key in decided or key in state.get("catalog_fields", {}) or len(positions) != 1:
+                    continue
+                decision = {"proposal_id": key, "action": "aprobar", "position": positions[0]["start"]}
+                try:
+                    prepare_patches(rows, observations, [*decisions, *added, decision], state["source"])
+                except OverlapError as exc:
+                    skipped.append(str(exc))
+                else:
+                    added.append(decision)
+        return {"added": added, "skipped": skipped}
+
+    def draft_control(self, analysis_id: str, selection: ApprovalIn) -> dict:
+        state = self._control_selection(analysis_id, selection)
+        skipped = []
         candidate = prepare_patches(state["source"]["paragraphs"], state["observations"],
-                                    [decision.model_dump() for decision in selection.decisions], state["source"]["title"])
+                                    [decision.model_dump() for decision in selection.decisions], state["source"],
+                                    skipped_overlaps=skipped)
         if candidate == state["source"]["paragraphs"]:
             raise ValueError("Elige al menos una corrección que cambie el texto.")
-        return {**state, "candidate": candidate}
+        return {**state, "candidate": candidate, "skipped_overlaps": skipped}
 
     def draft_creative(self, analysis_id: str, selection: ApprovalIn) -> dict:
         state = self.analysis(analysis_id)
@@ -358,14 +394,15 @@ class Service:
             raise Conflict("La revisión avanzó o tiene una operación en curso. Recarga y vuelve a confirmar.")
         payload = decision.model_dump()
         if decision.approve and phase == "decisiones":
-            prepare_patches(state["source"]["paragraphs"], state["observations"], payload["decisions"], state["source"]["title"])
+            prepare_patches(state["source"]["paragraphs"], state["observations"], payload["decisions"], state["source"])
         if decision.approve and phase in {"final", "decisiones"}:
             decisions = state.get("decisions", []) if phase == "final" else payload["decisions"]
-            titles = [item for item in decisions if item["action"] == "catalogo"]
-            if titles:
-                title = self.repo.manuscript_title(state["source"]["manuscript_id"])
-                if title not in {titles[0]["anchor"], titles[0]["replacement"]}:
-                    raise Conflict("El título de catálogo cambió. Continúa la revisión y ajusta esa decisión.")
+            catalog = [item for item in decisions if item["action"] == "catalogo"]
+            if catalog:
+                current = self.repo.version(state["source"]["id"])
+                for item in catalog:
+                    if current[item.get("catalog_field") or "title"] not in {item["anchor"], item["replacement"]}:
+                        raise Conflict("La ficha del catálogo cambió. Continúa la revisión y ajusta esa decisión.")
         if decision.approve and phase == "final":
             if payload.get("creative_diff_ids") is not None:
                 if state["request"]["mode"] != "creativa":

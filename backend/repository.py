@@ -50,6 +50,8 @@ class Repository:
         with self.connect(write=True) as db:
             if "total_tokens" not in {row["name"] for row in db.execute("PRAGMA table_info(agent_run)")}:
                 db.execute("ALTER TABLE agent_run ADD COLUMN total_tokens INTEGER")
+            if "catalog_field" not in {row["name"] for row in db.execute("PRAGMA table_info(editorial_decision)")}:
+                db.execute("ALTER TABLE editorial_decision ADD COLUMN catalog_field TEXT NOT NULL DEFAULT 'title'")
 
     def save_review_report(self, analysis_id, cycle, role, report, references):
         with self.connect(write=True) as db:
@@ -73,6 +75,19 @@ class Repository:
         with self.connect(write=True) as db:
             db.execute("INSERT INTO project(id,title,author,genre,description) VALUES (:id,:title,:author,:genre,:description)", project)
         return project
+
+    def update_project_metadata(self, project_id: str, data: dict) -> dict:
+        if not data["author"].strip():
+            raise ValueError("El autor es obligatorio.")
+        with self.connect(write=True) as db:
+            row = db.execute("SELECT * FROM project WHERE id=?", (project_id,)).fetchone()
+            if row is None:
+                raise KeyError("Obra desconocida.")
+            if (row["author"], row["description"]) != (data["expected_author"], data["expected_description"]):
+                raise PermissionError("La ficha de la obra cambió. Recarga antes de guardar.")
+            db.execute("UPDATE project SET author=?, description=? WHERE id=?",
+                       (data["author"], data["description"], project_id))
+            return {**dict(row), "author": data["author"], "description": data["description"]}
 
     @staticmethod
     def _insert_paragraphs(db: sqlite3.Connection, version_id: str, rows: list[dict]) -> None:
@@ -162,8 +177,10 @@ class Repository:
         db.executemany("INSERT INTO correction_decision(analysis_id,proposal_id,action,replacement,position) VALUES (?,?,?,?,?)",
                        [(analysis_id, d["proposal_id"], d["action"], d["replacement"], d.get("position")) for d in decisions or []
                         if d["action"] not in {"catalogo", "revisada"}])
-        db.executemany("INSERT INTO editorial_decision(analysis_id,proposal_id,action,original,replacement) VALUES (?,?,?,?,?)",
-                       [(analysis_id, d["proposal_id"], d["action"], d.get("anchor"), d.get("replacement"))
+        db.executemany("""INSERT INTO editorial_decision(analysis_id,proposal_id,action,original,replacement,catalog_field)
+                          VALUES (?,?,?,?,?,?)""",
+                       [(analysis_id, d["proposal_id"], d["action"], d.get("anchor"), d.get("replacement"),
+                         d.get("catalog_field") or "title")
                         for d in decisions or [] if d["action"] in {"catalogo", "revisada"}])
         return approval_id
 
@@ -184,13 +201,18 @@ class Repository:
         return version_id
 
     @staticmethod
-    def _apply_catalog_title(db, analysis_id, manuscript_id):
-        for item in db.execute("SELECT original,replacement FROM editorial_decision WHERE analysis_id=? "
+    def _apply_catalog_changes(db, analysis_id, manuscript_id, project_id):
+        statements = {
+            "title": ("UPDATE manuscript SET title=? WHERE id=? AND title IN (?,?)", manuscript_id),
+            "author": ("UPDATE project SET author=? WHERE id=? AND author IN (?,?)", project_id),
+            "description": ("UPDATE project SET description=? WHERE id=? AND description IN (?,?)", project_id),
+        }
+        for item in db.execute("SELECT original,replacement,catalog_field FROM editorial_decision WHERE analysis_id=? "
                                "AND action='catalogo' AND applied=0", (analysis_id,)).fetchall():
-            changed = db.execute("UPDATE manuscript SET title=? WHERE id=? AND title IN (?,?)",
-                                 (item["replacement"], manuscript_id, item["original"], item["replacement"]))
+            sql, identifier = statements[item["catalog_field"]]
+            changed = db.execute(sql, (item["replacement"], identifier, item["original"], item["replacement"]))
             if not changed.rowcount:
-                raise ValueError("El título de catálogo cambió desde esta revisión.")
+                raise ValueError("La ficha del catálogo cambió desde esta revisión.")
         db.execute("UPDATE editorial_decision SET applied=1 WHERE analysis_id=? AND action='catalogo'", (analysis_id,))
 
     def commit_final(self, state: dict) -> tuple[str | None, str | None]:
@@ -206,7 +228,7 @@ class Repository:
                     (approval_id, source["project_id"], stable_hash(canon), stable_hash(candidate) if changed else None),
                 )
                 return None, approval_id
-            self._apply_catalog_title(db, analysis_id, source["manuscript_id"])
+            self._apply_catalog_changes(db, analysis_id, source["manuscript_id"], source["project_id"])
             analysis = {"id": analysis_id, "mode": state["request"]["mode"]}
             return self._publish_version(db, analysis, source, candidate) if changed else None, None
 
@@ -257,7 +279,7 @@ class Repository:
             if row["applied"]:
                 version = db.execute("SELECT id FROM version WHERE analysis_id=?", (row["analysis_id"],)).fetchone()
                 return {"status": "ya_aplicado", "facts": len(facts), "version_id": version["id"] if version else None}
-            self._apply_catalog_title(db, row["analysis_id"], row["manuscript_id"])
+            self._apply_catalog_changes(db, row["analysis_id"], row["manuscript_id"], project_id)
             for fact in facts:
                 db.execute("INSERT OR IGNORE INTO canon_element(project_id,kind,name) VALUES (?,?,?)",
                            (project_id, fact["kind"], fact["name"]))

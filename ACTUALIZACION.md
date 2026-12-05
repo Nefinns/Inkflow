@@ -140,3 +140,11 @@ En **Revisión editorial → Nuevo análisis**, pulsa **Cargar modelos de mi cue
 En **Observabilidad**, abre la ejecución para ver los tokens informados de entrada, salida y total, junto al número de llamadas medidas. Las cifras de caché y razonamiento son desgloses. Las llamadas antiguas pueden conservar solo la última muestra y las interrumpidas pueden carecer de métricas. El total mostrado cubre las llamadas con acumulado disponible.
 
 Pulsa **Consultar cuota de Codex** para leer el uso de las ventanas de la cuenta. Si consultas antes y después de analizar, en la misma sesión de Streamlit, se muestra la diferencia en puntos porcentuales cuando Codex identifica la misma cuenta, la misma ventana y la misma fecha de reinicio. Esa diferencia incluye actividad concurrente de otras sesiones. También puedes consultar la cuota desde PowerShell con `.\.venv\Scripts\python.exe -m scripts.check_codex --cuota`.
+
+## Correcciones compatibles, edición creativa y ficha de la obra
+
+En **Edición controlada**, si intentas aceptar una corrección que pisa una selección anterior, InkFlow muestra los identificadores y el párrafo en conflicto. En **Otras acciones**, puedes aprobar en bloque las correcciones compatibles. Si abriste una sesión con solapamientos ya seleccionados, **Descargar borrador DOCX** conserva la primera corrección aceptada en cada conflicto, incluye los demás cambios compatibles y muestra qué propuestas quedaron fuera. **Dejar las omitidas pendientes** permite ajustar esa selección para finalizar la revisión.
+
+En **Edición creativa → Nuevo análisis**, **Generar corrección automática** inicia el análisis y la reescritura en la misma ejecución. La vista previa permite descargar la versión corregida, guardar todos los cambios con **Aprobar todo y guardar** o elegir grupos para **Aprobar selección**. Para una obra que supera el límite creativo configurado, la reescritura cubre el tramo indicado por la pantalla.
+
+En **Mis obras** o **Publicación**, **Editar autor y sinopsis** guarda los datos de la obra. En **Edición controlada** puedes aceptar propuestas para esos campos cuando coincidan con la ficha que se analizó. Los cambios sugeridos se guardan con la aprobación final.
